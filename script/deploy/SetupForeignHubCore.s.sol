@@ -42,23 +42,25 @@ contract SetupForeignHubCore is SetupForeignCore {
         _pushBridgeCalls("HubCoreRegistry", registry, shared);
         _pushSwapperCalls(swapModule, swappersData);
 
-        // AccessManager function roles
-        address accessManager = shared.accessManager;
-        _pushProxyAdminRoles(accessManager, "HubCoreRegistry", registry, "HubCoreFactory", factory, swapModule);
-        _pushBeaconRole(accessManager, "CaliberBeacon", caliberBeacon);
-        _pushBeaconRole(accessManager, "MachineBeacon", machineBeacon);
-        _pushBeaconRole(accessManager, "PreDepositVaultBeacon", preDepositVaultBeacon);
-        _pushBridgeAdapterBeaconRoles(accessManager, shared.bridgeIds);
-        _pushSetTargetFunctionRole(
-            accessManager, "HubCoreRegistry", registry, _hubCoreRegistryAMSelectors(), Roles.INFRA_UPGRADE_ROLE
-        );
-        _pushSetTargetFunctionRole(
-            accessManager, "SwapModule", swapModule, _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
-        );
-        _pushSetTargetFunctionRole(
-            accessManager, "HubCoreFactory", factory, _hubCoreFactoryAMSelectors(), Roles.STRATEGY_DEPLOYMENT_ROLE
-        );
-        _pushGrantAdminRole(accessManager, "HubCoreFactory", factory);
+        if (!skipAMSetup) {
+            // AccessManager function roles
+            address accessManager = shared.accessManager;
+            _pushProxyAdminRoles(accessManager, "HubCoreRegistry", registry, "HubCoreFactory", factory, swapModule);
+            _pushBeaconRole(accessManager, "CaliberBeacon", caliberBeacon);
+            _pushBeaconRole(accessManager, "MachineBeacon", machineBeacon);
+            _pushBeaconRole(accessManager, "PreDepositVaultBeacon", preDepositVaultBeacon);
+            _pushBridgeAdapterBeaconRoles(accessManager, shared.bridgeIds);
+            _pushSetTargetFunctionRole(
+                accessManager, "HubCoreRegistry", registry, _hubCoreRegistryAMSelectors(), Roles.INFRA_UPGRADE_ROLE
+            );
+            _pushSetTargetFunctionRole(
+                accessManager, "SwapModule", swapModule, _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
+            );
+            _pushSetTargetFunctionRole(
+                accessManager, "HubCoreFactory", factory, _hubCoreFactoryAMSelectors(), Roles.STRATEGY_DEPLOYMENT_ROLE
+            );
+            _pushGrantAdminRole(accessManager, "HubCoreFactory", factory);
+        }
     }
 
     function _recordDir() internal pure override returns (string memory) {

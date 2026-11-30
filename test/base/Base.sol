@@ -186,10 +186,10 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
     }
 
     /// @dev Hub core of a foreign instance: the instance-scoped components only, at this chain id's salt domains,
-    ///      owned by the shared AccessManager. No setup.
-    function deployForeignHubCore(SharedCore memory shared, address creForwarder, BridgeData[] memory bridgesData)
+    ///      owned by the shared AccessManager. No bridges, see `deployBridgeAdapterBeacons`, and no setup.
+    function deployForeignHubCore(SharedCore memory shared, address creForwarder)
         internal
-        returns (HubCore memory deployment, UpgradeableBeacon[] memory bridgeAdapterBeacons)
+        returns (HubCore memory deployment)
     {
         _instanceId = block.chainid;
 
@@ -222,10 +222,6 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         // PreDeposit Vault Beacon
         deployment.preDepositVaultBeacon =
             _deployPreDepositVaultBeacon(shared.accessManager, address(deployment.hubCoreRegistry));
-
-        // Bridge Adapter Beacons
-        bridgeAdapterBeacons =
-            deployBridgeAdapterBeacons(shared.accessManager, address(deployment.hubCoreRegistry), bridgesData);
     }
 
     /// @dev Bridge configs are read for `bridgesData` only.
@@ -258,9 +254,9 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
     }
 
     /// @dev Spoke core of a foreign instance, see `deployForeignHubCore`.
-    function deployForeignSpokeCore(SharedCore memory shared, uint256 hubChainId, BridgeData[] memory bridgesData)
+    function deployForeignSpokeCore(SharedCore memory shared, uint256 hubChainId)
         internal
-        returns (SpokeCore memory deployment, UpgradeableBeacon[] memory bridgeAdapterBeacons)
+        returns (SpokeCore memory deployment)
     {
         _instanceId = hubChainId;
 
@@ -289,10 +285,53 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         // Caliber Mailbox Beacon
         deployment.caliberMailboxBeacon =
             _deployCaliberMailboxBeacon(shared.accessManager, address(deployment.spokeCoreRegistry), hubChainId);
+    }
 
-        // Bridge Adapter Beacons
-        bridgeAdapterBeacons =
-            deployBridgeAdapterBeacons(shared.accessManager, address(deployment.spokeCoreRegistry), bridgesData);
+    /// @dev Bridge configs only, chain-scoped, in the order of `bridgesData`.
+    function deployBridgeConfigs(address accessManager, BridgeData[] memory bridgesData)
+        internal
+        returns (TransparentUpgradeableProxy[] memory bridgeConfigs)
+    {
+        bridgeConfigs = new TransparentUpgradeableProxy[](bridgesData.length);
+        for (uint256 i; i < bridgesData.length; ++i) {
+            uint16 bridgeId = bridgesData[i].bridgeId;
+            address bridgeConfig;
+            if (bridgeId == ACROSS_V3_BRIDGE_ID) {
+                bridgeConfig = address(_deployAcrossV3BridgeConfig(accessManager, accessManager));
+            } else if (bridgeId == LAYER_ZERO_V2_BRIDGE_ID) {
+                bridgeConfig = address(_deployLayerZeroV2BridgeConfig(accessManager, accessManager));
+            } else if (bridgeId == CCTP_V2_BRIDGE_ID) {
+                bridgeConfig = address(_deployCctpV2BridgeConfig(accessManager, accessManager));
+            } else {
+                revert("Bridge not supported");
+            }
+            bridgeConfigs[i] = TransparentUpgradeableProxy(payable(bridgeConfig));
+        }
+    }
+
+    /// @dev Bridge adapter beacons only, instance-scoped, in the order of `bridgesData`. Deployed at the salt domains
+    ///      of the instance of the core deployed last, see `_instanceId`.
+    function deployBridgeAdapterBeacons(address beaconOwner, address coreRegistry, BridgeData[] memory bridgesData)
+        internal
+        returns (UpgradeableBeacon[] memory bridgeAdapterBeacons)
+    {
+        bridgeAdapterBeacons = new UpgradeableBeacon[](bridgesData.length);
+        for (uint256 i; i < bridgesData.length; ++i) {
+            uint16 bridgeId = bridgesData[i].bridgeId;
+            if (bridgeId == ACROSS_V3_BRIDGE_ID) {
+                bridgeAdapterBeacons[i] =
+                    _deployAcrossV3BridgeAdapterBeacon(beaconOwner, coreRegistry, bridgesData[i].executionTarget);
+            } else if (bridgeId == LAYER_ZERO_V2_BRIDGE_ID) {
+                bridgeAdapterBeacons[i] =
+                    _deployLayerZeroV2BridgeAdapterBeacon(beaconOwner, coreRegistry, bridgesData[i].receiveSource);
+            } else if (bridgeId == CCTP_V2_BRIDGE_ID) {
+                bridgeAdapterBeacons[i] = _deployCctpV2BridgeAdapterBeacon(
+                    beaconOwner, coreRegistry, bridgesData[i].executionTarget, bridgesData[i].receiveSource
+                );
+            } else {
+                revert("Bridge not supported");
+            }
+        }
     }
 
     ///
@@ -338,6 +377,19 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         }
     }
 
+    /// @dev Registers the bridge adapter beacons and configs in `coreRegistry`, in the order of `bridgesData`.
+    function setupCoreRegistryBridges(
+        ICoreRegistry coreRegistry,
+        BridgeData[] memory bridgesData,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        TransparentUpgradeableProxy[] memory bridgeConfigs
+    ) internal {
+        for (uint256 i; i < bridgesData.length; ++i) {
+            coreRegistry.setBridgeAdapterBeacon(bridgesData[i].bridgeId, address(bridgeAdapterBeacons[i]));
+            coreRegistry.setBridgeConfig(bridgesData[i].bridgeId, address(bridgeConfigs[i]));
+        }
+    }
+
     ///
     /// SWAPMODULE SETUP
     ///
@@ -347,86 +399,6 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
             swapModule.setSwapperTargets(
                 swappersData[i].swapperId, swappersData[i].approvalTarget, swappersData[i].executionTarget
             );
-        }
-    }
-
-    ///
-    /// BRIDGE ADAPTER BEACONS DEPLOYMENTS & SETUP
-    ///
-
-    function deployAndSetupBridges(
-        AccessManagerUpgradeable accessManager,
-        ICoreRegistry coreRegistry,
-        BridgeData[] memory bridgesData
-    )
-        internal
-        returns (UpgradeableBeacon[] memory bridgeAdapterBeacons, TransparentUpgradeableProxy[] memory bridgeConfigs)
-    {
-        bridgeConfigs = new TransparentUpgradeableProxy[](bridgesData.length);
-        bridgeAdapterBeacons = new UpgradeableBeacon[](bridgesData.length);
-        for (uint256 i; i < bridgesData.length; ++i) {
-            uint16 bridgeId = bridgesData[i].bridgeId;
-            TransparentUpgradeableProxy bc;
-            UpgradeableBeacon baBeacon;
-            if (bridgeId == ACROSS_V3_BRIDGE_ID) {
-                baBeacon = _deployAcrossV3BridgeAdapterBeacon(
-                    address(accessManager), address(coreRegistry), bridgesData[i].executionTarget
-                );
-                bc = TransparentUpgradeableProxy(
-                    payable(address(_deployAcrossV3BridgeConfig(address(accessManager), address(accessManager))))
-                );
-                _setupAcrossV3BridgeConfigAMFunctionRoles(address(accessManager), address(bc));
-            } else if (bridgeId == LAYER_ZERO_V2_BRIDGE_ID) {
-                baBeacon = _deployLayerZeroV2BridgeAdapterBeacon(
-                    address(accessManager), address(coreRegistry), bridgesData[i].receiveSource
-                );
-                bc = TransparentUpgradeableProxy(
-                    payable(address(_deployLayerZeroV2BridgeConfig(address(accessManager), address(accessManager))))
-                );
-                _setupLayerZeroV2BridgeConfigAMFunctionRoles(address(accessManager), address(bc));
-            } else if (bridgeId == CCTP_V2_BRIDGE_ID) {
-                baBeacon = _deployCctpV2BridgeAdapterBeacon(
-                    address(accessManager),
-                    address(coreRegistry),
-                    bridgesData[i].executionTarget,
-                    bridgesData[i].receiveSource
-                );
-                bc = TransparentUpgradeableProxy(
-                    payable(address(_deployCctpV2BridgeConfig(address(accessManager), address(accessManager))))
-                );
-                _setupCctpV2BridgeConfigAMFunctionRoles(address(accessManager), address(bc));
-            } else {
-                revert("Bridge not supported");
-            }
-            bridgeAdapterBeacons[i] = baBeacon;
-            bridgeConfigs[i] = bc;
-            _setupBridgeAdapterBeaconAMFunctionRoles(address(accessManager), address(baBeacon));
-            coreRegistry.setBridgeAdapterBeacon(bridgeId, address(baBeacon));
-            coreRegistry.setBridgeConfig(bridgeId, address(bc));
-        }
-    }
-
-    /// @dev Bridge adapter beacons only, no configs and no setup.
-    function deployBridgeAdapterBeacons(address beaconOwner, address coreRegistry, BridgeData[] memory bridgesData)
-        internal
-        returns (UpgradeableBeacon[] memory bridgeAdapterBeacons)
-    {
-        bridgeAdapterBeacons = new UpgradeableBeacon[](bridgesData.length);
-        for (uint256 i; i < bridgesData.length; ++i) {
-            uint16 bridgeId = bridgesData[i].bridgeId;
-            if (bridgeId == ACROSS_V3_BRIDGE_ID) {
-                bridgeAdapterBeacons[i] =
-                    _deployAcrossV3BridgeAdapterBeacon(beaconOwner, coreRegistry, bridgesData[i].executionTarget);
-            } else if (bridgeId == LAYER_ZERO_V2_BRIDGE_ID) {
-                bridgeAdapterBeacons[i] =
-                    _deployLayerZeroV2BridgeAdapterBeacon(beaconOwner, coreRegistry, bridgesData[i].receiveSource);
-            } else if (bridgeId == CCTP_V2_BRIDGE_ID) {
-                bridgeAdapterBeacons[i] = _deployCctpV2BridgeAdapterBeacon(
-                    beaconOwner, coreRegistry, bridgesData[i].executionTarget, bridgesData[i].receiveSource
-                );
-            } else {
-                revert("Bridge not supported");
-            }
         }
     }
 
@@ -578,6 +550,29 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
 
         // SpokeCoreFactory
         _setupSpokeCoreFactoryAMFunctionRoles(deployment.accessManager, address(deployment.spokeCoreFactory));
+    }
+
+    /// @dev Sets the AccessManager function roles of the bridge adapter beacons and configs deployed by
+    ///      `deployBridgeAdapterBeacons` and `deployBridgeConfigs`, in the order of `bridgesData`.
+    function setupBridgesAMFunctionRoles(
+        AccessManagerUpgradeable accessManager,
+        BridgeData[] memory bridgesData,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        TransparentUpgradeableProxy[] memory bridgeConfigs
+    ) internal {
+        for (uint256 i; i < bridgesData.length; ++i) {
+            uint16 bridgeId = bridgesData[i].bridgeId;
+            if (bridgeId == ACROSS_V3_BRIDGE_ID) {
+                _setupAcrossV3BridgeConfigAMFunctionRoles(address(accessManager), address(bridgeConfigs[i]));
+            } else if (bridgeId == LAYER_ZERO_V2_BRIDGE_ID) {
+                _setupLayerZeroV2BridgeConfigAMFunctionRoles(address(accessManager), address(bridgeConfigs[i]));
+            } else if (bridgeId == CCTP_V2_BRIDGE_ID) {
+                _setupCctpV2BridgeConfigAMFunctionRoles(address(accessManager), address(bridgeConfigs[i]));
+            } else {
+                revert("Bridge not supported");
+            }
+            _setupBridgeAdapterBeaconAMFunctionRoles(address(accessManager), address(bridgeAdapterBeacons[i]));
+        }
     }
 
     ///

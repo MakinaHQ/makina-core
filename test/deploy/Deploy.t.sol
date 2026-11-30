@@ -24,18 +24,23 @@ import {DeploySpokeCore} from "script/deploy/DeploySpokeCore.s.sol";
 import {DeployTimelockController} from "script/deploy/DeployTimelockController.s.sol";
 import {SetupForeignHubCore} from "script/deploy/SetupForeignHubCore.s.sol";
 import {SetupForeignSpokeCore} from "script/deploy/SetupForeignSpokeCore.s.sol";
+import {IAcrossV3BridgeConfig} from "src/interfaces/IAcrossV3BridgeConfig.sol";
 import {IBridgeAdapter} from "src/interfaces/IBridgeAdapter.sol";
 import {ICaliber} from "src/interfaces/ICaliber.sol";
 import {ICaliberMailbox} from "src/interfaces/ICaliberMailbox.sol";
+import {ICctpV2BridgeConfig} from "src/interfaces/ICctpV2BridgeConfig.sol";
 import {ICoreRegistry} from "src/interfaces/ICoreRegistry.sol";
 import {IHubCoreFactory} from "src/interfaces/IHubCoreFactory.sol";
+import {ILayerZeroV2BridgeConfig} from "src/interfaces/ILayerZeroV2BridgeConfig.sol";
 import {IMachine} from "src/interfaces/IMachine.sol";
 import {IMachineShare} from "src/interfaces/IMachineShare.sol";
 import {IMakinaContext} from "src/interfaces/IMakinaContext.sol";
 import {IMakinaGovernable} from "src/interfaces/IMakinaGovernable.sol";
+import {IOracleRegistry} from "src/interfaces/IOracleRegistry.sol";
 import {IPreDepositVault} from "src/interfaces/IPreDepositVault.sol";
 import {ISpokeCoreFactory} from "src/interfaces/ISpokeCoreFactory.sol";
 import {ISwapModule} from "src/interfaces/ISwapModule.sol";
+import {ITokenRegistry} from "src/interfaces/ITokenRegistry.sol";
 import {Roles} from "src/libraries/Roles.sol";
 
 import {MockCreForwarder} from "../mocks/MockCreForwarder.sol";
@@ -161,7 +166,6 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             vm.parseJsonAddress(deploySpokeCaliber.inputJson(), ".makinaGovernableInitParams.initialMechanic");
         assertTrue(caliberMechanic != address(0));
 
-        // The foreign core scripts share the core env vars, and perform no AccessManager setup
         string memory foreignHubFilename = _foreignHubTestFilename();
         vm.setEnv("HUB_CORE_INPUT_FILENAME", foreignHubFilename);
         vm.setEnv("HUB_CORE_OUTPUT_FILENAME", foreignHubFilename);
@@ -169,6 +173,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployForeignHubCore = new DeployForeignHubCore();
         deployForeignHubCore.loadParamsFromEnv();
 
+        // No AccessManager setup in the deploy script: SKIP_AM_SETUP is ignored
         assertFalse(deployForeignHubCore.skipAMSetup());
         assertEq(deployForeignHubCore.outputPath(), string.concat(basePath, "outputs/hub-cores/", foreignHubFilename));
         assertEq(
@@ -181,7 +186,9 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         setupForeignHubCore = new SetupForeignHubCore();
         setupForeignHubCore.loadParamsFromEnv();
 
+        // The setup script reads VIEW_MODE and SKIP_AM_SETUP
         assertTrue(setupForeignHubCore.viewMode());
+        assertTrue(setupForeignHubCore.skipAMSetup());
         assertEq(setupForeignHubCore.inputJson(), deployForeignHubCore.inputJson());
         assertTrue(vm.parseJsonAddress(setupForeignHubCore.outputJson(), ".HubCoreRegistry") != address(0));
 
@@ -191,6 +198,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployForeignSpokeCore = new DeployForeignSpokeCore();
         deployForeignSpokeCore.loadParamsFromEnv();
 
+        // No AccessManager setup in the deploy script: SKIP_AM_SETUP is ignored
         assertFalse(deployForeignSpokeCore.skipAMSetup());
         assertEq(
             deployForeignSpokeCore.outputPath(), string.concat(basePath, "outputs/spoke-cores/", foreignSpokeFilename)
@@ -202,10 +210,13 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         assertEq(vm.parseJsonUint(deployForeignSpokeCore.inputJson(), ".hubChainId"), BASE_CHAIN_ID);
 
         vm.setEnv("VIEW_MODE", "false");
+        vm.setEnv("SKIP_AM_SETUP", "false");
         setupForeignSpokeCore = new SetupForeignSpokeCore();
         setupForeignSpokeCore.loadParamsFromEnv();
 
+        // The setup script reads VIEW_MODE and SKIP_AM_SETUP
         assertFalse(setupForeignSpokeCore.viewMode());
+        assertFalse(setupForeignSpokeCore.skipAMSetup());
         assertEq(setupForeignSpokeCore.inputJson(), deployForeignSpokeCore.inputJson());
         assertTrue(vm.parseJsonAddress(setupForeignSpokeCore.outputJson(), ".SpokeCoreRegistry") != address(0));
     }
@@ -273,6 +284,11 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             assertEq(executionDelay, _otherRoleGrants[i].executionDelay);
         }
         _assertRoleGuardians(hubCoreDeployment.accessManager);
+
+        // Check that the AccessManager function roles are set up
+        _assertHubCoreAMFunctionRoles(
+            hubCoreDeployment, bridgeAdapterBeaconsDeployment, deployHubCore.inputJson(), true
+        );
 
         // Check that the AccessManager owns its own ProxyAdmin
         _assertAccessManagerOwnsItsProxyAdmin(hubCoreDeployment.accessManager);
@@ -570,6 +586,11 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         }
         _assertRoleGuardians(spokeCoreDeployment.accessManager);
 
+        // Check that the AccessManager function roles are set up
+        _assertSpokeCoreAMFunctionRoles(
+            spokeCoreDeployment, bridgeAdapterBeaconsDeployment, deploySpokeCore.inputJson(), true
+        );
+
         // Check that the AccessManager owns its own ProxyAdmin
         _assertAccessManagerOwnsItsProxyAdmin(spokeCoreDeployment.accessManager);
 
@@ -706,15 +727,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         _assertSwapModuleSetup(deployForeignHubCore.inputJson(), core.swapModule);
 
         // Check that the AccessManager function roles are set up
-        _assertForeignCoreAMFunctionRoles(core.accessManager, registry, address(core.hubCoreFactory), core.swapModule);
-        _assertBeaconAMFunctionRole(core.accessManager, core.caliberBeacon);
-        _assertBeaconAMFunctionRole(core.accessManager, core.machineBeacon);
-        _assertBeaconAMFunctionRole(core.accessManager, core.preDepositVaultBeacon);
-        assertEq(
-            core.accessManager
-                .getTargetFunctionRole(address(core.hubCoreFactory), IHubCoreFactory.createMachine.selector),
-            Roles.STRATEGY_DEPLOYMENT_ROLE
-        );
+        _assertHubCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, true);
         assertEq(setupForeignHubCore.callsLength(), 19);
 
         // Check that the deployment matches the committed record
@@ -788,20 +801,88 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         _assertSwapModuleSetup(deployForeignSpokeCore.inputJson(), core.swapModule);
 
         // Check that the AccessManager function roles are set up
-        _assertForeignCoreAMFunctionRoles(core.accessManager, registry, address(core.spokeCoreFactory), core.swapModule);
-        _assertBeaconAMFunctionRole(core.accessManager, core.caliberBeacon);
-        _assertBeaconAMFunctionRole(core.accessManager, core.caliberMailboxBeacon);
-        assertEq(
-            core.accessManager
-                .getTargetFunctionRole(address(core.spokeCoreFactory), ISpokeCoreFactory.createCaliber.selector),
-            Roles.STRATEGY_DEPLOYMENT_ROLE
-        );
+        _assertSpokeCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, true);
         assertEq(setupForeignSpokeCore.callsLength(), 17);
 
         // Check that the deployment matches the committed record
         string memory outputJson = _record("spoke-cores", _foreignSpokeTestFilename());
         assertEq(vm.parseJsonAddress(outputJson, ".SpokeCoreRegistry"), registry);
         assertEq(vm.parseJsonAddress(outputJson, ".SpokeCoreFactory"), address(core.spokeCoreFactory));
+    }
+
+    function testScript_SetupForeignHubCore_SkipAMSetup() public {
+        vm.createSelectFork({urlOrAlias: getChain(BASE_CHAIN_ID).chainAlias});
+
+        deploySpokeCore = new DeploySpokeCore();
+        deploySpokeCore.setFilenames(_spokeTestFilename(), "");
+        deploySpokeCore.setSkipAMSetup(true);
+        deploySpokeCore.run();
+
+        (SpokeCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons) = deploySpokeCore.deployment();
+
+        deployForeignHubCore = new DeployForeignHubCore();
+        deployForeignHubCore.setFilenames(_foreignHubTestFilename(), "");
+        deployForeignHubCore.run();
+
+        (HubCore memory core, UpgradeableBeacon[] memory bridgeAdapterBeacons) = deployForeignHubCore.deployment();
+
+        setupForeignHubCore = new SetupForeignHubCore();
+        setupForeignHubCore.setFilenames(_foreignHubTestFilename(), _foreignHubTestFilename());
+        setupForeignHubCore.setSkipAMSetup(true);
+        setupForeignHubCore.run();
+
+        // Check that the registry wiring and swapper targets are set up
+        assertEq(core.hubCoreRegistry.coreFactory(), address(core.hubCoreFactory));
+        assertEq(core.hubCoreRegistry.swapModule(), address(core.swapModule));
+        assertEq(core.hubCoreRegistry.caliberBeacon(), address(core.caliberBeacon));
+        assertEq(core.hubCoreRegistry.machineBeacon(), address(core.machineBeacon));
+        assertEq(core.hubCoreRegistry.preDepositVaultBeacon(), address(core.preDepositVaultBeacon));
+        _assertForeignBridgesSetup(
+            deployForeignHubCore.inputJson(), core.hubCoreRegistry, mainCore.spokeCoreRegistry, bridgeAdapterBeacons
+        );
+        _assertSwapModuleSetup(deployForeignHubCore.inputJson(), core.swapModule);
+
+        // Check that no function role is set on either core, so every function is restricted to ADMIN_ROLE
+        _assertHubCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, false);
+        _assertSpokeCoreAMFunctionRoles(mainCore, mainBridgeAdapterBeacons, deploySpokeCore.inputJson(), false);
+        assertEq(setupForeignHubCore.callsLength(), 8);
+    }
+
+    function testScript_SetupForeignSpokeCore_SkipAMSetup() public {
+        vm.createSelectFork({urlOrAlias: getChain(ETHEREUM_CHAIN_ID).chainAlias});
+
+        deployHubCore = new DeployHubCore();
+        deployHubCore.setFilenames(_hubTestFilename(), "");
+        deployHubCore.setSkipAMSetup(true);
+        deployHubCore.run();
+
+        (HubCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons) = deployHubCore.deployment();
+
+        deployForeignSpokeCore = new DeployForeignSpokeCore();
+        deployForeignSpokeCore.setFilenames(_foreignSpokeTestFilename(), "");
+        deployForeignSpokeCore.run();
+
+        (SpokeCore memory core, UpgradeableBeacon[] memory bridgeAdapterBeacons) = deployForeignSpokeCore.deployment();
+
+        setupForeignSpokeCore = new SetupForeignSpokeCore();
+        setupForeignSpokeCore.setFilenames(_foreignSpokeTestFilename(), _foreignSpokeTestFilename());
+        setupForeignSpokeCore.setSkipAMSetup(true);
+        setupForeignSpokeCore.run();
+
+        // Check that the registry wiring and swapper targets are set up
+        assertEq(core.spokeCoreRegistry.coreFactory(), address(core.spokeCoreFactory));
+        assertEq(core.spokeCoreRegistry.swapModule(), address(core.swapModule));
+        assertEq(core.spokeCoreRegistry.caliberBeacon(), address(core.caliberBeacon));
+        assertEq(core.spokeCoreRegistry.caliberMailboxBeacon(), address(core.caliberMailboxBeacon));
+        _assertForeignBridgesSetup(
+            deployForeignSpokeCore.inputJson(), core.spokeCoreRegistry, mainCore.hubCoreRegistry, bridgeAdapterBeacons
+        );
+        _assertSwapModuleSetup(deployForeignSpokeCore.inputJson(), core.swapModule);
+
+        // Check that no function role is set on either core, so every function is restricted to ADMIN_ROLE
+        _assertSpokeCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, false);
+        _assertHubCoreAMFunctionRoles(mainCore, mainBridgeAdapterBeacons, deployHubCore.inputJson(), false);
+        assertEq(setupForeignSpokeCore.callsLength(), 7);
     }
 
     function testScript_SetupForeignHubCore_ViewMode() public {
@@ -934,7 +1015,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         assertEq(IMakinaContext(beacon.implementation()).registry(), registry);
     }
 
-    /// @dev The foreign registry holds the new adapter beacons and the main registry's bridge configs.
+    /// @dev The foreign registry holds the new bridge adapter beacons and the main registry's bridge configs.
     function _assertForeignBridgesSetup(
         string memory inputJson,
         ICoreRegistry registry,
@@ -952,9 +1033,6 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             assertEq(implementation.approvalTarget(), _bridgesData[i].approvalTarget);
             assertEq(implementation.executionTarget(), _bridgesData[i].executionTarget);
             assertEq(implementation.receiveSource(), _bridgesData[i].receiveSource);
-            _assertBeaconAMFunctionRole(
-                AccessManagerUpgradeable(IAccessManaged(address(registry)).authority()), bridgeAdapterBeacons[i]
-            );
         }
     }
 
@@ -967,45 +1045,194 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         }
     }
 
-    /// @dev Function roles shared by the hub and spoke foreign cores, plus the factory's ADMIN_ROLE grant.
-    function _assertForeignCoreAMFunctionRoles(
+    /// @dev Function roles of a main instance hub core: its instance-scoped contracts, as for a foreign hub core, and
+    ///      the chain-scoped contracts it deploys. Without AccessManager setup, every function is restricted to
+    ///      ADMIN_ROLE and the factory holds no role.
+    function _assertHubCoreAMFunctionRoles(
+        HubCore memory core,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        string memory inputJson,
+        bool amSetup
+    ) internal view {
+        _assertHubCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, amSetup);
+        _assertSharedCoreAMFunctionRoles(
+            core.accessManager,
+            address(core.oracleRegistry),
+            address(core.tokenRegistry),
+            core.hubCoreRegistry,
+            inputJson,
+            amSetup
+        );
+    }
+
+    /// @dev Same as `_assertHubCoreAMFunctionRoles`, for a main instance spoke core.
+    function _assertSpokeCoreAMFunctionRoles(
+        SpokeCore memory core,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        string memory inputJson,
+        bool amSetup
+    ) internal view {
+        _assertSpokeCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, amSetup);
+        _assertSharedCoreAMFunctionRoles(
+            core.accessManager,
+            address(core.oracleRegistry),
+            address(core.tokenRegistry),
+            core.spokeCoreRegistry,
+            inputJson,
+            amSetup
+        );
+    }
+
+    /// @dev Function roles of the instance-scoped contracts of a hub core (registry, factory, swap module, beacons,
+    ///      bridge adapter beacons), all that a foreign hub core deploys, plus the factory's ADMIN_ROLE grant.
+    function _assertHubCoreScopedAMFunctionRoles(
+        HubCore memory core,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        bool amSetup
+    ) internal view {
+        _assertCoreAMFunctionRoles(
+            core.accessManager,
+            address(core.hubCoreRegistry),
+            address(core.hubCoreFactory),
+            IHubCoreFactory.createMachine.selector,
+            core.swapModule,
+            amSetup
+        );
+        _assertBeaconAMFunctionRole(core.accessManager, core.caliberBeacon, amSetup);
+        _assertBeaconAMFunctionRole(core.accessManager, core.machineBeacon, amSetup);
+        _assertBeaconAMFunctionRole(core.accessManager, core.preDepositVaultBeacon, amSetup);
+        for (uint256 i; i < bridgeAdapterBeacons.length; ++i) {
+            _assertBeaconAMFunctionRole(core.accessManager, bridgeAdapterBeacons[i], amSetup);
+        }
+    }
+
+    /// @dev Same as `_assertHubCoreScopedAMFunctionRoles`, for a spoke core.
+    function _assertSpokeCoreScopedAMFunctionRoles(
+        SpokeCore memory core,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        bool amSetup
+    ) internal view {
+        _assertCoreAMFunctionRoles(
+            core.accessManager,
+            address(core.spokeCoreRegistry),
+            address(core.spokeCoreFactory),
+            ISpokeCoreFactory.createCaliber.selector,
+            core.swapModule,
+            amSetup
+        );
+        _assertBeaconAMFunctionRole(core.accessManager, core.caliberBeacon, amSetup);
+        _assertBeaconAMFunctionRole(core.accessManager, core.caliberMailboxBeacon, amSetup);
+        for (uint256 i; i < bridgeAdapterBeacons.length; ++i) {
+            _assertBeaconAMFunctionRole(core.accessManager, bridgeAdapterBeacons[i], amSetup);
+        }
+    }
+
+    /// @dev Function roles of the registry, factory and swap module of a core, and of their ProxyAdmins, plus the
+    ///      factory's ADMIN_ROLE grant.
+    function _assertCoreAMFunctionRoles(
         AccessManagerUpgradeable accessManager,
         address registry,
         address factory,
-        ISwapModule swapModule
+        bytes4 factorySelector,
+        ISwapModule swapModule,
+        bool amSetup
     ) internal view {
+        uint64 upgradeRole = amSetup ? Roles.INFRA_UPGRADE_ROLE : accessManager.ADMIN_ROLE();
         assertEq(
             accessManager.getTargetFunctionRole(getProxyAdmin(registry), ProxyAdmin.upgradeAndCall.selector),
-            Roles.INFRA_UPGRADE_ROLE
+            upgradeRole
         );
         assertEq(
-            accessManager.getTargetFunctionRole(getProxyAdmin(factory), ProxyAdmin.upgradeAndCall.selector),
-            Roles.INFRA_UPGRADE_ROLE
+            accessManager.getTargetFunctionRole(getProxyAdmin(factory), ProxyAdmin.upgradeAndCall.selector), upgradeRole
         );
         assertEq(
             accessManager.getTargetFunctionRole(getProxyAdmin(address(swapModule)), ProxyAdmin.upgradeAndCall.selector),
-            Roles.INFRA_UPGRADE_ROLE
+            upgradeRole
         );
-        assertEq(
-            accessManager.getTargetFunctionRole(registry, ICoreRegistry.setCoreFactory.selector),
-            Roles.INFRA_UPGRADE_ROLE
-        );
+        assertEq(accessManager.getTargetFunctionRole(registry, ICoreRegistry.setCoreFactory.selector), upgradeRole);
         assertEq(
             accessManager.getTargetFunctionRole(address(swapModule), ISwapModule.setSwapperTargets.selector),
-            Roles.INFRA_CONFIG_ROLE
+            amSetup ? Roles.INFRA_CONFIG_ROLE : accessManager.ADMIN_ROLE()
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(factory, factorySelector),
+            amSetup ? Roles.STRATEGY_DEPLOYMENT_ROLE : accessManager.ADMIN_ROLE()
         );
         (bool isMember,) = accessManager.hasRole(accessManager.ADMIN_ROLE(), factory);
-        assertTrue(isMember);
+        assertEq(isMember, amSetup);
     }
 
-    function _assertBeaconAMFunctionRole(AccessManagerUpgradeable accessManager, UpgradeableBeacon beacon)
+    /// @dev Function roles of the chain-scoped contracts deployed with a main instance core: the AccessManager's
+    ///      ProxyAdmin, the OracleRegistry, the TokenRegistry and the bridge configs registered in `registry`.
+    function _assertSharedCoreAMFunctionRoles(
+        AccessManagerUpgradeable accessManager,
+        address oracleRegistry,
+        address tokenRegistry,
+        ICoreRegistry registry,
+        string memory inputJson,
+        bool amSetup
+    ) internal view {
+        uint64 upgradeRole = amSetup ? Roles.INFRA_UPGRADE_ROLE : accessManager.ADMIN_ROLE();
+        uint64 configRole = amSetup ? Roles.INFRA_CONFIG_ROLE : accessManager.ADMIN_ROLE();
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                getProxyAdmin(address(accessManager)), ProxyAdmin.upgradeAndCall.selector
+            ),
+            upgradeRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(getProxyAdmin(oracleRegistry), ProxyAdmin.upgradeAndCall.selector),
+            upgradeRole
+        );
+        assertEq(accessManager.getTargetFunctionRole(oracleRegistry, IOracleRegistry.setFeedRoute.selector), configRole);
+        assertEq(
+            accessManager.getTargetFunctionRole(getProxyAdmin(tokenRegistry), ProxyAdmin.upgradeAndCall.selector),
+            upgradeRole
+        );
+        assertEq(accessManager.getTargetFunctionRole(tokenRegistry, ITokenRegistry.setToken.selector), configRole);
+        _assertBridgeConfigsAMFunctionRoles(accessManager, registry, inputJson, amSetup);
+    }
+
+    function _assertBeaconAMFunctionRole(AccessManagerUpgradeable accessManager, UpgradeableBeacon beacon, bool amSetup)
         internal
         view
     {
         assertEq(
             accessManager.getTargetFunctionRole(address(beacon), UpgradeableBeacon.upgradeTo.selector),
-            Roles.INFRA_UPGRADE_ROLE
+            amSetup ? Roles.INFRA_UPGRADE_ROLE : accessManager.ADMIN_ROLE()
         );
+    }
+
+    /// @dev Function roles of the bridge configs registered in `registry`, and of their ProxyAdmins.
+    function _assertBridgeConfigsAMFunctionRoles(
+        AccessManagerUpgradeable accessManager,
+        ICoreRegistry registry,
+        string memory inputJson,
+        bool amSetup
+    ) internal view {
+        BridgeData[] memory _bridgesData = parseBridgesData(inputJson, ".bridgesTargets");
+        for (uint256 i; i < _bridgesData.length; ++i) {
+            uint16 bridgeId = _bridgesData[i].bridgeId;
+            address bridgeConfig = registry.bridgeConfig(bridgeId);
+            bytes4 configSelector;
+            if (bridgeId == ACROSS_V3_BRIDGE_ID) {
+                configSelector = IAcrossV3BridgeConfig.setForeignChainSupported.selector;
+            } else if (bridgeId == LAYER_ZERO_V2_BRIDGE_ID) {
+                configSelector = ILayerZeroV2BridgeConfig.setLzEndpointId.selector;
+            } else if (bridgeId == CCTP_V2_BRIDGE_ID) {
+                configSelector = ICctpV2BridgeConfig.setCctpDomain.selector;
+            } else {
+                revert("Bridge not supported");
+            }
+            assertEq(
+                accessManager.getTargetFunctionRole(bridgeConfig, configSelector),
+                amSetup ? Roles.INFRA_CONFIG_ROLE : accessManager.ADMIN_ROLE()
+            );
+            assertEq(
+                accessManager.getTargetFunctionRole(getProxyAdmin(bridgeConfig), ProxyAdmin.upgradeAndCall.selector),
+                amSetup ? Roles.INFRA_UPGRADE_ROLE : accessManager.ADMIN_ROLE()
+            );
+        }
     }
 
     /// @dev A committed test record under `outputs/`. Test deployments are deterministic, so they match the records

@@ -38,22 +38,28 @@ contract SetupForeignSpokeCore is SetupForeignCore {
         _pushBridgeCalls("SpokeCoreRegistry", registry, shared);
         _pushSwapperCalls(swapModule, swappersData);
 
-        // AccessManager function roles
-        address accessManager = shared.accessManager;
-        _pushProxyAdminRoles(accessManager, "SpokeCoreRegistry", registry, "SpokeCoreFactory", factory, swapModule);
-        _pushBeaconRole(accessManager, "CaliberBeacon", caliberBeacon);
-        _pushBeaconRole(accessManager, "CaliberMailboxBeacon", caliberMailboxBeacon);
-        _pushBridgeAdapterBeaconRoles(accessManager, shared.bridgeIds);
-        _pushSetTargetFunctionRole(
-            accessManager, "SpokeCoreRegistry", registry, _spokeCoreRegistryAMSelectors(), Roles.INFRA_UPGRADE_ROLE
-        );
-        _pushSetTargetFunctionRole(
-            accessManager, "SwapModule", swapModule, _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
-        );
-        _pushSetTargetFunctionRole(
-            accessManager, "SpokeCoreFactory", factory, _spokeCoreFactoryAMSelectors(), Roles.STRATEGY_DEPLOYMENT_ROLE
-        );
-        _pushGrantAdminRole(accessManager, "SpokeCoreFactory", factory);
+        if (!skipAMSetup) {
+            // AccessManager function roles
+            address accessManager = shared.accessManager;
+            _pushProxyAdminRoles(accessManager, "SpokeCoreRegistry", registry, "SpokeCoreFactory", factory, swapModule);
+            _pushBeaconRole(accessManager, "CaliberBeacon", caliberBeacon);
+            _pushBeaconRole(accessManager, "CaliberMailboxBeacon", caliberMailboxBeacon);
+            _pushBridgeAdapterBeaconRoles(accessManager, shared.bridgeIds);
+            _pushSetTargetFunctionRole(
+                accessManager, "SpokeCoreRegistry", registry, _spokeCoreRegistryAMSelectors(), Roles.INFRA_UPGRADE_ROLE
+            );
+            _pushSetTargetFunctionRole(
+                accessManager, "SwapModule", swapModule, _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
+            );
+            _pushSetTargetFunctionRole(
+                accessManager,
+                "SpokeCoreFactory",
+                factory,
+                _spokeCoreFactoryAMSelectors(),
+                Roles.STRATEGY_DEPLOYMENT_ROLE
+            );
+            _pushGrantAdminRole(accessManager, "SpokeCoreFactory", factory);
+        }
     }
 
     function _recordDir() internal pure override returns (string memory) {

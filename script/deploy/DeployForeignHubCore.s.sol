@@ -21,7 +21,10 @@ contract DeployForeignHubCore is DeployForeignCore {
 
     function _coreSetup() internal override {
         address creForwarder = vm.parseJsonAddress(inputJson, ".creForwarder");
-        (_core, _bridgeAdapterBeacons) = deployForeignHubCore(_sharedCore(), creForwarder, bridgesData);
+        SharedCore memory shared = _sharedCore();
+        _core = deployForeignHubCore(shared, creForwarder);
+        _bridgeAdapterBeacons =
+            deployBridgeAdapterBeacons(shared.accessManager, address(_core.hubCoreRegistry), bridgesData);
     }
 
     /// @dev Deployed contracts only, not the shared ones.

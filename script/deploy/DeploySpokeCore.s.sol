@@ -6,8 +6,6 @@ import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/Upgradeabl
 
 import {DeployCore} from "./base/DeployCore.s.sol";
 
-import {ICoreRegistry} from "../../src/interfaces/ICoreRegistry.sol";
-
 /// @notice Deploys the Makina spoke core and runs its registry and AccessManager setup in a single broadcast.
 ///
 /// Env vars (unless `setFilenames` was called):
@@ -34,10 +32,13 @@ contract DeploySpokeCore is DeployCore {
         setupOracleRegistry(_core.oracleRegistry, priceFeedRoutes);
         setupTokenRegistry(_core.tokenRegistry, tokensToRegister);
         setupSwapModule(_core.swapModule, swappersData);
-        (_bridgeAdapterBeacons, _bridgeConfigs) =
-            deployAndSetupBridges(_core.accessManager, ICoreRegistry(address(_core.spokeCoreRegistry)), bridgesData);
+        _bridgeAdapterBeacons =
+            deployBridgeAdapterBeacons(address(_core.accessManager), address(_core.spokeCoreRegistry), bridgesData);
+        _bridgeConfigs = deployBridgeConfigs(address(_core.accessManager), bridgesData);
+        setupCoreRegistryBridges(_core.spokeCoreRegistry, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
 
         if (!skipAMSetup) {
+            setupBridgesAMFunctionRoles(_core.accessManager, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
             setupSpokeCoreAMFunctionRoles(_core);
             setupAccessManagerRoles(
                 _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.spokeCoreFactory), deployer
