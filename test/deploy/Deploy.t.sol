@@ -12,6 +12,7 @@ import {
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 
 import {DeployForeignHubCore} from "script/deploy/DeployForeignHubCore.s.sol";
 import {DeployForeignSpokeCore} from "script/deploy/DeployForeignSpokeCore.s.sol";
@@ -229,8 +230,11 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setFilenames(_hubTestFilename(), "");
         deployHubCore.run();
 
-        (HubCore memory hubCoreDeployment, UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment) =
-            deployHubCore.deployment();
+        (
+            HubCore memory hubCoreDeployment,
+            UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment,
+            TransparentUpgradeableProxy[] memory bridgeConfigsDeployment
+        ) = deployHubCore.deployment();
 
         // Check that OracleRegistry is correctly set up
         PriceFeedRoute[] memory _priceFeedRoutes = parsePriceFeedRoutes(deployHubCore.inputJson(), ".priceFeedRoutes");
@@ -264,17 +268,22 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             assertEq(_swappersData[i].executionTarget, executionTarget);
         }
 
-        // Check that BridgeAdapterBeacons are correctly set up
-        BridgeData[] memory _bridgesData = parseBridgesData(deployHubCore.inputJson(), ".bridgesTargets");
-        for (uint256 i; i < _bridgesData.length; ++i) {
-            IBridgeAdapter implementation = IBridgeAdapter(bridgeAdapterBeaconsDeployment[i].implementation());
-            address approvalTarget = implementation.approvalTarget();
-            address executionTarget = implementation.executionTarget();
-            address receiveSource = implementation.receiveSource();
-            assertEq(_bridgesData[i].approvalTarget, approvalTarget);
-            assertEq(_bridgesData[i].executionTarget, executionTarget);
-            assertEq(_bridgesData[i].receiveSource, receiveSource);
-        }
+        // Check that HubCoreRegistry is correctly set up
+        assertEq(hubCoreDeployment.hubCoreRegistry.oracleRegistry(), address(hubCoreDeployment.oracleRegistry));
+        assertEq(hubCoreDeployment.hubCoreRegistry.tokenRegistry(), address(hubCoreDeployment.tokenRegistry));
+        assertEq(hubCoreDeployment.hubCoreRegistry.coreFactory(), address(hubCoreDeployment.hubCoreFactory));
+        assertEq(hubCoreDeployment.hubCoreRegistry.swapModule(), address(hubCoreDeployment.swapModule));
+        assertEq(hubCoreDeployment.hubCoreRegistry.caliberBeacon(), address(hubCoreDeployment.caliberBeacon));
+        assertEq(hubCoreDeployment.hubCoreRegistry.machineBeacon(), address(hubCoreDeployment.machineBeacon));
+        assertEq(
+            hubCoreDeployment.hubCoreRegistry.preDepositVaultBeacon(), address(hubCoreDeployment.preDepositVaultBeacon)
+        );
+        _assertBridgesSetup(
+            deployHubCore.inputJson(),
+            hubCoreDeployment.hubCoreRegistry,
+            bridgeAdapterBeaconsDeployment,
+            bridgeConfigsDeployment
+        );
 
         AMRoleGrant[] memory _otherRoleGrants = parseAMRoleGrants(deployHubCore.inputJson(), ".otherRoleGrants");
         for (uint256 i; i < _otherRoleGrants.length; ++i) {
@@ -308,7 +317,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory hubCoreDeployment,) = deployHubCore.deployment();
+        (HubCore memory hubCoreDeployment,,) = deployHubCore.deployment();
 
         // Machine deployment
         deployHubMachine = new DeployHubMachine();
@@ -383,7 +392,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory hubCoreDeployment,) = deployHubCore.deployment();
+        (HubCore memory hubCoreDeployment,,) = deployHubCore.deployment();
 
         // View mode: the calldata is logged, the factory is never called and nothing is deployed
         deployHubMachine = new DeployHubMachine();
@@ -407,7 +416,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory hubCoreDeployment,) = deployHubCore.deployment();
+        (HubCore memory hubCoreDeployment,,) = deployHubCore.deployment();
 
         // PreDeposit Vault deployment
         deployPreDepositVault = new DeployPreDepositVault();
@@ -452,7 +461,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory hubCoreDeployment,) = deployHubCore.deployment();
+        (HubCore memory hubCoreDeployment,,) = deployHubCore.deployment();
 
         // PreDeposit Vault deployment
         deployPreDepositVault = new DeployPreDepositVault();
@@ -530,8 +539,11 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deploySpokeCore.setFilenames(_spokeTestFilename(), "");
         deploySpokeCore.run();
 
-        (SpokeCore memory spokeCoreDeployment, UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment) =
-            deploySpokeCore.deployment();
+        (
+            SpokeCore memory spokeCoreDeployment,
+            UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment,
+            TransparentUpgradeableProxy[] memory bridgeConfigsDeployment
+        ) = deploySpokeCore.deployment();
 
         // Check that OracleRegistry is correctly set up
         PriceFeedRoute[] memory _priceFeedRoutes = parsePriceFeedRoutes(deploySpokeCore.inputJson(), ".priceFeedRoutes");
@@ -565,17 +577,22 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             assertEq(_swappersData[i].executionTarget, executionTarget);
         }
 
-        // Check that BridgeAdapterBeacons are correctly set up
-        BridgeData[] memory _bridgesData = parseBridgesData(deploySpokeCore.inputJson(), ".bridgesTargets");
-        for (uint256 i; i < _bridgesData.length; ++i) {
-            IBridgeAdapter implementation = IBridgeAdapter(bridgeAdapterBeaconsDeployment[i].implementation());
-            address approvalTarget = implementation.approvalTarget();
-            address executionTarget = implementation.executionTarget();
-            address receiveSource = implementation.receiveSource();
-            assertEq(_bridgesData[i].approvalTarget, approvalTarget);
-            assertEq(_bridgesData[i].executionTarget, executionTarget);
-            assertEq(_bridgesData[i].receiveSource, receiveSource);
-        }
+        // Check that SpokeCoreRegistry is correctly set up
+        assertEq(spokeCoreDeployment.spokeCoreRegistry.oracleRegistry(), address(spokeCoreDeployment.oracleRegistry));
+        assertEq(spokeCoreDeployment.spokeCoreRegistry.tokenRegistry(), address(spokeCoreDeployment.tokenRegistry));
+        assertEq(spokeCoreDeployment.spokeCoreRegistry.coreFactory(), address(spokeCoreDeployment.spokeCoreFactory));
+        assertEq(spokeCoreDeployment.spokeCoreRegistry.swapModule(), address(spokeCoreDeployment.swapModule));
+        assertEq(spokeCoreDeployment.spokeCoreRegistry.caliberBeacon(), address(spokeCoreDeployment.caliberBeacon));
+        assertEq(
+            spokeCoreDeployment.spokeCoreRegistry.caliberMailboxBeacon(),
+            address(spokeCoreDeployment.caliberMailboxBeacon)
+        );
+        _assertBridgesSetup(
+            deploySpokeCore.inputJson(),
+            spokeCoreDeployment.spokeCoreRegistry,
+            bridgeAdapterBeaconsDeployment,
+            bridgeConfigsDeployment
+        );
 
         AMRoleGrant[] memory _otherRoleGrants = parseAMRoleGrants(deploySpokeCore.inputJson(), ".otherRoleGrants");
         for (uint256 i; i < _otherRoleGrants.length; ++i) {
@@ -609,7 +626,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deploySpokeCore.setSkipAMSetup(true);
         deploySpokeCore.run();
 
-        (SpokeCore memory spokeCoreDeployment,) = deploySpokeCore.deployment();
+        (SpokeCore memory spokeCoreDeployment,,) = deploySpokeCore.deployment();
 
         // Caliber deployment
         deploySpokeCaliber = new DeploySpokeCaliber();
@@ -669,7 +686,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deploySpokeCore.setSkipAMSetup(true);
         deploySpokeCore.run();
 
-        (SpokeCore memory mainCore,) = deploySpokeCore.deployment();
+        (SpokeCore memory mainCore,,) = deploySpokeCore.deployment();
 
         // Foreign instance: Base is also the hub of its own instance
         deployForeignHubCore = new DeployForeignHubCore();
@@ -745,7 +762,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory mainCore,) = deployHubCore.deployment();
+        (HubCore memory mainCore,,) = deployHubCore.deployment();
 
         // Foreign instance: Ethereum is also a spoke of the Base hub
         deployForeignSpokeCore = new DeployForeignSpokeCore();
@@ -818,7 +835,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deploySpokeCore.setSkipAMSetup(true);
         deploySpokeCore.run();
 
-        (SpokeCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons) = deploySpokeCore.deployment();
+        (SpokeCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons,) = deploySpokeCore.deployment();
 
         deployForeignHubCore = new DeployForeignHubCore();
         deployForeignHubCore.setFilenames(_foreignHubTestFilename(), "");
@@ -856,7 +873,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons) = deployHubCore.deployment();
+        (HubCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons,) = deployHubCore.deployment();
 
         deployForeignSpokeCore = new DeployForeignSpokeCore();
         deployForeignSpokeCore.setFilenames(_foreignSpokeTestFilename(), "");
@@ -1015,6 +1032,29 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         assertEq(IMakinaContext(beacon.implementation()).registry(), registry);
     }
 
+    /// @dev The registry holds the bridge adapter beacons, bound to it and built from the input bridge targets, and
+    ///      the bridge configs, in the order of the input bridges.
+    function _assertBridgesSetup(
+        string memory inputJson,
+        ICoreRegistry registry,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons,
+        TransparentUpgradeableProxy[] memory bridgeConfigs
+    ) internal view {
+        BridgeData[] memory _bridgesData = parseBridgesData(inputJson, ".bridgesTargets");
+        assertEq(bridgeAdapterBeacons.length, _bridgesData.length);
+        assertEq(bridgeConfigs.length, _bridgesData.length);
+        for (uint256 i; i < _bridgesData.length; ++i) {
+            uint16 bridgeId = _bridgesData[i].bridgeId;
+            assertEq(registry.bridgeAdapterBeacon(bridgeId), address(bridgeAdapterBeacons[i]));
+            assertEq(registry.bridgeConfig(bridgeId), address(bridgeConfigs[i]));
+            _assertBoundTo(bridgeAdapterBeacons[i], address(registry));
+            IBridgeAdapter implementation = IBridgeAdapter(bridgeAdapterBeacons[i].implementation());
+            assertEq(implementation.approvalTarget(), _bridgesData[i].approvalTarget);
+            assertEq(implementation.executionTarget(), _bridgesData[i].executionTarget);
+            assertEq(implementation.receiveSource(), _bridgesData[i].receiveSource);
+        }
+    }
+
     /// @dev The foreign registry holds the new bridge adapter beacons and the main registry's bridge configs.
     function _assertForeignBridgesSetup(
         string memory inputJson,
@@ -1023,17 +1063,12 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         UpgradeableBeacon[] memory bridgeAdapterBeacons
     ) internal view {
         BridgeData[] memory _bridgesData = parseBridgesData(inputJson, ".bridgesTargets");
-        assertEq(bridgeAdapterBeacons.length, _bridgesData.length);
+        TransparentUpgradeableProxy[] memory mainBridgeConfigs = new TransparentUpgradeableProxy[](_bridgesData.length);
         for (uint256 i; i < _bridgesData.length; ++i) {
-            uint16 bridgeId = _bridgesData[i].bridgeId;
-            assertEq(registry.bridgeAdapterBeacon(bridgeId), address(bridgeAdapterBeacons[i]));
-            assertEq(registry.bridgeConfig(bridgeId), mainRegistry.bridgeConfig(bridgeId));
-            _assertBoundTo(bridgeAdapterBeacons[i], address(registry));
-            IBridgeAdapter implementation = IBridgeAdapter(bridgeAdapterBeacons[i].implementation());
-            assertEq(implementation.approvalTarget(), _bridgesData[i].approvalTarget);
-            assertEq(implementation.executionTarget(), _bridgesData[i].executionTarget);
-            assertEq(implementation.receiveSource(), _bridgesData[i].receiveSource);
+            mainBridgeConfigs[i] =
+                TransparentUpgradeableProxy(payable(mainRegistry.bridgeConfig(_bridgesData[i].bridgeId)));
         }
+        _assertBridgesSetup(inputJson, registry, bridgeAdapterBeacons, mainBridgeConfigs);
     }
 
     function _assertSwapModuleSetup(string memory inputJson, ISwapModule swapModule) internal view {

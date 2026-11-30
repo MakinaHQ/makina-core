@@ -20,8 +20,12 @@ contract DeploySpokeCore is DeployCore {
     UpgradeableBeacon[] private _bridgeAdapterBeacons;
     TransparentUpgradeableProxy[] private _bridgeConfigs;
 
-    function deployment() public view returns (SpokeCore memory, UpgradeableBeacon[] memory) {
-        return (_core, _bridgeAdapterBeacons);
+    function deployment()
+        public
+        view
+        returns (SpokeCore memory, UpgradeableBeacon[] memory, TransparentUpgradeableProxy[] memory)
+    {
+        return (_core, _bridgeAdapterBeacons, _bridgeConfigs);
     }
 
     function _coreSetup() internal override {
