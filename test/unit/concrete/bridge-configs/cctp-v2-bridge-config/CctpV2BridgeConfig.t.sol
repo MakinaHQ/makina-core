@@ -19,7 +19,7 @@ abstract contract CctpV2BridgeConfig_Unit_Concrete_Test is Base_Test {
         accessManager = _deployAccessManager(deployer, deployer);
         cctpV2BridgeConfig = _deployCctpV2BridgeConfig(address(accessManager), address(accessManager));
 
-        _setupCctpV2BridgeConfigAMFunctionRoles(address(accessManager), address(cctpV2BridgeConfig));
+        _setupBridgeConfigAMFunctionRoles(address(accessManager), CCTP_V2_BRIDGE_ID, address(cctpV2BridgeConfig));
         setupAccessManagerRolesAndOwnership();
     }
 }

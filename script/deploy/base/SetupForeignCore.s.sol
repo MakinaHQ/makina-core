@@ -18,7 +18,7 @@ import {Roles} from "../../../src/libraries/Roles.sol";
 import {Base} from "../../../test/base/Base.sol";
 
 /// @notice Shared logic of the scripts wiring the core of a foreign instance: registry setters and swapper targets,
-///         then AccessManager function roles and the core factory's ADMIN_ROLE grant.
+///         then AccessManager function roles and the core factory's ADMIN_ROLE grant, unless `SKIP_AM_SETUP`.
 /// @dev Every call requires ADMIN_ROLE on the shared AccessManager, so the list is one batch, submitted in order.
 ///
 /// Modes, selected by the `VIEW_MODE` env var:
@@ -30,11 +30,15 @@ import {Base} from "../../../test/base/Base.sol";
 ///   <HUB|SPOKE>_CORE_INPUT_FILENAME  - input file of the foreign core deployment
 ///   <HUB|SPOKE>_CORE_OUTPUT_FILENAME - output file of the foreign core deployment
 ///   VIEW_MODE (optional)             - true for view mode, unset or false for broadcast mode
+///   SKIP_AM_SETUP (optional)         - if true, skips the AccessManager function roles and the core factory's
+///                                      ADMIN_ROLE grant, leaving every function restricted to ADMIN_ROLE (for
+///                                      staging deployments)
 abstract contract SetupForeignCore is Base, Script, AMGovCalldata {
     string public inputJson;
     string public outputJson;
 
     bool public viewMode;
+    bool public skipAMSetup;
 
     /// @dev In execution order.
     Call[] public calls;
@@ -52,9 +56,15 @@ abstract contract SetupForeignCore is Base, Script, AMGovCalldata {
         viewMode = _viewMode;
     }
 
-    /// @dev Reads `VIEW_MODE` and calls `setFilenames` with this script's env vars.
+    /// @dev Test hook: skips the AccessManager function roles and the core factory's ADMIN_ROLE grant.
+    function setSkipAMSetup(bool _skip) public {
+        skipAMSetup = _skip;
+    }
+
+    /// @dev Reads `VIEW_MODE` and `SKIP_AM_SETUP`, and calls `setFilenames` with this script's env vars.
     function loadParamsFromEnv() public {
         viewMode = vm.envOr("VIEW_MODE", false);
+        skipAMSetup = vm.envOr("SKIP_AM_SETUP", false);
         _loadFilenamesFromEnv();
     }
 

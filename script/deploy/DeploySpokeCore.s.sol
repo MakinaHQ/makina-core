@@ -6,8 +6,6 @@ import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/Upgradeabl
 
 import {DeployCore} from "./base/DeployCore.s.sol";
 
-import {ICoreRegistry} from "../../src/interfaces/ICoreRegistry.sol";
-
 /// @notice Deploys the Makina spoke core and runs its registry and AccessManager setup in a single broadcast.
 ///
 /// Env vars (unless `setFilenames` was called):
@@ -22,8 +20,12 @@ contract DeploySpokeCore is DeployCore {
     UpgradeableBeacon[] private _bridgeAdapterBeacons;
     TransparentUpgradeableProxy[] private _bridgeConfigs;
 
-    function deployment() public view returns (SpokeCore memory, UpgradeableBeacon[] memory) {
-        return (_core, _bridgeAdapterBeacons);
+    function deployment()
+        public
+        view
+        returns (SpokeCore memory, UpgradeableBeacon[] memory, TransparentUpgradeableProxy[] memory)
+    {
+        return (_core, _bridgeAdapterBeacons, _bridgeConfigs);
     }
 
     function _coreSetup() internal override {
@@ -34,14 +36,23 @@ contract DeploySpokeCore is DeployCore {
         setupOracleRegistry(_core.oracleRegistry, priceFeedRoutes);
         setupTokenRegistry(_core.tokenRegistry, tokensToRegister);
         setupSwapModule(_core.swapModule, swappersData);
-        (_bridgeAdapterBeacons, _bridgeConfigs) =
-            deployAndSetupBridges(_core.accessManager, ICoreRegistry(address(_core.spokeCoreRegistry)), bridgesData);
+        _bridgeAdapterBeacons =
+            deployBridgeAdapterBeacons(address(_core.accessManager), address(_core.spokeCoreRegistry), bridgesData);
+        _bridgeConfigs = deployBridgeConfigs(address(_core.accessManager), bridgesData);
+        setupCoreRegistryBridges(_core.spokeCoreRegistry, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
 
         if (!skipAMSetup) {
-            setupSpokeCoreAMFunctionRoles(_core);
-            setupAccessManagerRoles(
-                _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.spokeCoreFactory), deployer
+            bytes[] memory amCalls = _concat(
+                _bridgesAMFunctionRolesCalls(bridgesData, _bridgeAdapterBeacons, _bridgeConfigs),
+                _spokeCoreAMFunctionRolesCalls(_core)
             );
+            amCalls = _concat(
+                amCalls,
+                _accessManagerRolesCalls(
+                    _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.spokeCoreFactory), deployer
+                )
+            );
+            _core.accessManager.multicall(amCalls);
         }
 
         // Transfer the ownership of the AccessManager's proxy admin to the AccessManager itself.

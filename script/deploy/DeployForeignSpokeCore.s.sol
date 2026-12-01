@@ -24,7 +24,10 @@ contract DeployForeignSpokeCore is DeployForeignCore {
         uint256 hubChainId = vm.parseJsonUint(inputJson, ".hubChainId");
         require(hubChainId != 0 && hubChainId != block.chainid, "DeployForeignSpokeCore: invalid hubChainId");
 
-        (_core, _bridgeAdapterBeacons) = deployForeignSpokeCore(_sharedCore(), hubChainId, bridgesData);
+        SharedCore memory shared = _sharedCore();
+        _core = deployForeignSpokeCore(shared, hubChainId);
+        _bridgeAdapterBeacons =
+            deployBridgeAdapterBeacons(shared.accessManager, address(_core.spokeCoreRegistry), bridgesData);
     }
 
     /// @dev Deployed contracts only, not the shared ones.

@@ -32,7 +32,7 @@ A deployment is either staging, where the deployer keeps sole control of the `Ac
 
 #### Staging: skip the AccessManager setup
 
-Set `SKIP_AM_SETUP=true` to skip the `AccessManager` setup (function roles and role grants). The deployer keeps the `ADMIN_ROLE` and runs the strategy instance scripts below directly. Leave unset (or `false`) for production.
+Set `SKIP_AM_SETUP=true` to skip the `AccessManager` setup (function roles and role grants). Every function stays restricted to the `ADMIN_ROLE`, which the deployer keeps to run the strategy instance scripts below directly. Leave unset (or `false`) for production.
 
 ### Shared contracts of a foreign instance
 
@@ -55,7 +55,7 @@ forge script script/deploy/DeployForeignHubCore.s.sol --rpc-url <network-alias> 
 VIEW_MODE=true forge script script/deploy/SetupForeignHubCore.s.sol --rpc-url <network-alias> -vvvv
 ```
 
-Leave `VIEW_MODE` unset to broadcast the calls directly, from a wallet holding the `ADMIN_ROLE` (staging deployments).
+Leave `VIEW_MODE` unset to broadcast the calls directly, from a wallet holding the `ADMIN_ROLE` (staging deployments). `SKIP_AM_SETUP=true` leaves out the `AccessManager` function roles and the `HubCoreFactory`'s `ADMIN_ROLE` grant, as for the main instance.
 
 Strategy instances are then deployed with the scripts below, unchanged: they read the `HubCoreFactory` address from the output file.
 
