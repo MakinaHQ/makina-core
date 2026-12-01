@@ -42,11 +42,17 @@ contract DeploySpokeCore is DeployCore {
         setupCoreRegistryBridges(_core.spokeCoreRegistry, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
 
         if (!skipAMSetup) {
-            setupBridgesAMFunctionRoles(_core.accessManager, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
-            setupSpokeCoreAMFunctionRoles(_core);
-            setupAccessManagerRoles(
-                _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.spokeCoreFactory), deployer
+            bytes[] memory amCalls = _concat(
+                _bridgesAMFunctionRolesCalls(bridgesData, _bridgeAdapterBeacons, _bridgeConfigs),
+                _spokeCoreAMFunctionRolesCalls(_core)
             );
+            amCalls = _concat(
+                amCalls,
+                _accessManagerRolesCalls(
+                    _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.spokeCoreFactory), deployer
+                )
+            );
+            _core.accessManager.multicall(amCalls);
         }
 
         // Transfer the ownership of the AccessManager's proxy admin to the AccessManager itself.

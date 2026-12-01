@@ -294,6 +294,20 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         }
         _assertRoleGuardians(hubCoreDeployment.accessManager);
 
+        // Check that the super admin holds the ADMIN_ROLE, and that the deployer no longer does
+        (bool isAdmin, uint32 adminExecutionDelay) = hubCoreDeployment.accessManager
+            .hasRole(
+                hubCoreDeployment.accessManager.ADMIN_ROLE(),
+                vm.parseJsonAddress(deployHubCore.inputJson(), ".superAdminRoleGrant.account")
+            );
+        assertTrue(isAdmin);
+        assertEq(
+            adminExecutionDelay, vm.parseJsonUint(deployHubCore.inputJson(), ".superAdminRoleGrant.executionDelay")
+        );
+        (isAdmin,) = hubCoreDeployment.accessManager
+            .hasRole(hubCoreDeployment.accessManager.ADMIN_ROLE(), deployHubCore.deployer());
+        assertFalse(isAdmin);
+
         // Check that the AccessManager function roles are set up
         _assertHubCoreAMFunctionRoles(
             hubCoreDeployment, bridgeAdapterBeaconsDeployment, deployHubCore.inputJson(), true
@@ -602,6 +616,20 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             assertEq(executionDelay, _otherRoleGrants[i].executionDelay);
         }
         _assertRoleGuardians(spokeCoreDeployment.accessManager);
+
+        // Check that the super admin holds the ADMIN_ROLE, and that the deployer no longer does
+        (bool isAdmin, uint32 adminExecutionDelay) = spokeCoreDeployment.accessManager
+            .hasRole(
+                spokeCoreDeployment.accessManager.ADMIN_ROLE(),
+                vm.parseJsonAddress(deploySpokeCore.inputJson(), ".superAdminRoleGrant.account")
+            );
+        assertTrue(isAdmin);
+        assertEq(
+            adminExecutionDelay, vm.parseJsonUint(deploySpokeCore.inputJson(), ".superAdminRoleGrant.executionDelay")
+        );
+        (isAdmin,) = spokeCoreDeployment.accessManager
+            .hasRole(spokeCoreDeployment.accessManager.ADMIN_ROLE(), deploySpokeCore.deployer());
+        assertFalse(isAdmin);
 
         // Check that the AccessManager function roles are set up
         _assertSpokeCoreAMFunctionRoles(

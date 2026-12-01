@@ -42,11 +42,17 @@ contract DeployHubCore is DeployCore {
         setupCoreRegistryBridges(_core.hubCoreRegistry, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
 
         if (!skipAMSetup) {
-            setupBridgesAMFunctionRoles(_core.accessManager, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
-            setupHubCoreAMFunctionRoles(_core);
-            setupAccessManagerRoles(
-                _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.hubCoreFactory), deployer
+            bytes[] memory amCalls = _concat(
+                _bridgesAMFunctionRolesCalls(bridgesData, _bridgeAdapterBeacons, _bridgeConfigs),
+                _hubCoreAMFunctionRolesCalls(_core)
             );
+            amCalls = _concat(
+                amCalls,
+                _accessManagerRolesCalls(
+                    _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.hubCoreFactory), deployer
+                )
+            );
+            _core.accessManager.multicall(amCalls);
         }
 
         // Transfer the ownership of the AccessManager's proxy admin to the AccessManager itself.
