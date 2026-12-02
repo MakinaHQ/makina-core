@@ -20,7 +20,7 @@ abstract contract DeployForeignCore is DeployCore {
         }
     }
 
-    /// @dev No AccessManager setup, so no `SKIP_AM_SETUP`.
+    /// @dev No AccessManager setup, so neither `SKIP_AM_SETUP` nor `KEEP_INFRA_SETUP_ACCESS`.
     function loadParamsFromEnv() public override {
         _loadFilenamesFromEnv();
     }

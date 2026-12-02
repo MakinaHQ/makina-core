@@ -12,10 +12,13 @@ import {Base} from "../../../test/base/Base.sol";
 /// @dev Deployments go through CreateX and are bound to the broadcasting address, see `_deployCode`.
 ///
 /// Env vars (read by the concrete scripts, unless `setFilenames` was called):
-///   <HUB|SPOKE>_CORE_INPUT_FILENAME  - core input file holding the deployment parameters
-///   <HUB|SPOKE>_CORE_OUTPUT_FILENAME - core output file to write the deployed contract addresses to
-///   SKIP_AM_SETUP (optional)         - if true, skips the AccessManager function roles and role grants setup,
-///                                      leaving the deployer as sole admin (for staging deployments)
+///   <HUB|SPOKE>_CORE_INPUT_FILENAME    - core input file holding the deployment parameters
+///   <HUB|SPOKE>_CORE_OUTPUT_FILENAME   - core output file to write the deployed contract addresses to
+///   SKIP_AM_SETUP (optional)           - if true, skips the AccessManager function roles and role grants setup,
+///                                        leaving the deployer as sole admin (for staging deployments)
+///   KEEP_INFRA_SETUP_ACCESS (optional) - if true, keeps the deployer's ADMIN_ROLE and grants it INFRA_CONFIG_ROLE
+///                                        and INFRA_UPGRADE_ROLE with no delay, for further setup (for production
+///                                        deployments, incompatible with SKIP_AM_SETUP)
 abstract contract DeployCore is Base, Script, CreateXUtils {
     string public inputJson;
     string public outputPath;
@@ -30,6 +33,7 @@ abstract contract DeployCore is Base, Script, CreateXUtils {
     address public deployer;
 
     bool public skipAMSetup;
+    bool public keepInfraSetupAccess;
 
     /// @dev Test hook to set the input and output filenames explicitly, instead of having `run` resolve them from
     ///      the env vars. An empty output filename skips writing the output file.
@@ -48,9 +52,15 @@ abstract contract DeployCore is Base, Script, CreateXUtils {
         skipAMSetup = _skip;
     }
 
-    /// @dev Reads `SKIP_AM_SETUP` and calls `setFilenames` with this script's env vars.
+    /// @dev Test hook: keeps the deployer's access for further setup.
+    function setKeepInfraSetupAccess(bool _keep) public {
+        keepInfraSetupAccess = _keep;
+    }
+
+    /// @dev Reads `SKIP_AM_SETUP` and `KEEP_INFRA_SETUP_ACCESS`, and calls `setFilenames` with this script's env vars.
     function loadParamsFromEnv() public virtual {
         skipAMSetup = vm.envOr("SKIP_AM_SETUP", false);
+        keepInfraSetupAccess = vm.envOr("KEEP_INFRA_SETUP_ACCESS", false);
         _loadFilenamesFromEnv();
     }
 
@@ -58,6 +68,10 @@ abstract contract DeployCore is Base, Script, CreateXUtils {
         if (bytes(inputJson).length == 0) {
             loadParamsFromEnv();
         }
+
+        require(
+            !(skipAMSetup && keepInfraSetupAccess), "DeployCore: SKIP_AM_SETUP and KEEP_INFRA_SETUP_ACCESS both set"
+        );
 
         _parseInputs();
 

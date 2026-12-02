@@ -83,10 +83,12 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         vm.setEnv("HUB_CORE_INPUT_FILENAME", hubFilename);
         vm.setEnv("HUB_CORE_OUTPUT_FILENAME", hubFilename);
         vm.setEnv("SKIP_AM_SETUP", "true");
+        vm.setEnv("KEEP_INFRA_SETUP_ACCESS", "false");
         deployHubCore = new DeployHubCore();
         deployHubCore.loadParamsFromEnv();
 
         assertTrue(deployHubCore.skipAMSetup());
+        assertFalse(deployHubCore.keepInfraSetupAccess());
         assertEq(deployHubCore.outputPath(), string.concat(basePath, "outputs/hub-cores/", hubFilename));
         address hubSuperAdmin = vm.parseJsonAddress(deployHubCore.inputJson(), ".superAdminRoleGrant.account");
         assertTrue(hubSuperAdmin != address(0));
@@ -132,10 +134,12 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         vm.setEnv("SPOKE_CORE_INPUT_FILENAME", spokeFilename);
         vm.setEnv("SPOKE_CORE_OUTPUT_FILENAME", spokeFilename);
         vm.setEnv("SKIP_AM_SETUP", "false");
+        vm.setEnv("KEEP_INFRA_SETUP_ACCESS", "true");
         deploySpokeCore = new DeploySpokeCore();
         deploySpokeCore.loadParamsFromEnv();
 
         assertFalse(deploySpokeCore.skipAMSetup());
+        assertTrue(deploySpokeCore.keepInfraSetupAccess());
         assertEq(deploySpokeCore.outputPath(), string.concat(basePath, "outputs/spoke-cores/", spokeFilename));
         address spokeSuperAdmin = vm.parseJsonAddress(deploySpokeCore.inputJson(), ".superAdminRoleGrant.account");
         assertTrue(spokeSuperAdmin != address(0));
@@ -158,11 +162,13 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         vm.setEnv("HUB_CORE_INPUT_FILENAME", foreignHubFilename);
         vm.setEnv("HUB_CORE_OUTPUT_FILENAME", foreignHubFilename);
         vm.setEnv("SKIP_AM_SETUP", "true");
+        vm.setEnv("KEEP_INFRA_SETUP_ACCESS", "true");
         deployForeignHubCore = new DeployForeignHubCore();
         deployForeignHubCore.loadParamsFromEnv();
 
-        // No AccessManager setup in the deploy script: SKIP_AM_SETUP is ignored
+        // No AccessManager setup in the deploy script: SKIP_AM_SETUP and KEEP_INFRA_SETUP_ACCESS are ignored
         assertFalse(deployForeignHubCore.skipAMSetup());
+        assertFalse(deployForeignHubCore.keepInfraSetupAccess());
         assertEq(deployForeignHubCore.outputPath(), string.concat(basePath, "outputs/hub-cores/", foreignHubFilename));
         assertEq(
             vm.parseJsonAddress(deployForeignHubCore.inputJson(), ".mainCoreRegistry"),
@@ -983,6 +989,91 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         );
     }
 
+    function testScript_DeployHubCore_KeepInfraSetupAccess() public {
+        vm.createSelectFork({urlOrAlias: getChain(ETHEREUM_CHAIN_ID).chainAlias});
+
+        deployHubCore = new DeployHubCore();
+        deployHubCore.setFilenames(_hubTestFilename(), "");
+        deployHubCore.setKeepInfraSetupAccess(true);
+        deployHubCore.run();
+
+        (HubCore memory core,, UpgradeableBeacon[] memory bridgeAdapterBeacons) = deployHubCore.deployment();
+        string memory inputJson = deployHubCore.inputJson();
+
+        // Check that the AccessManager setup runs as in production
+        _assertHubCoreAMFunctionRoles(core, bridgeAdapterBeacons, inputJson, true);
+        _assertRoleGuardians(core.accessManager);
+        (bool isMember, uint32 executionDelay) = core.accessManager
+            .hasRole(core.accessManager.ADMIN_ROLE(), vm.parseJsonAddress(inputJson, ".superAdminRoleGrant.account"));
+        assertTrue(isMember);
+        assertEq(executionDelay, vm.parseJsonUint(inputJson, ".superAdminRoleGrant.executionDelay"));
+        AMRoleGrant[] memory otherRoleGrants = parseAMRoleGrants(inputJson, ".otherRoleGrants");
+        for (uint256 i; i < otherRoleGrants.length; ++i) {
+            (isMember, executionDelay) =
+                core.accessManager.hasRole(otherRoleGrants[i].roleId, otherRoleGrants[i].account);
+            assertTrue(isMember);
+            assertEq(executionDelay, otherRoleGrants[i].executionDelay);
+        }
+
+        // Check that the deployer keeps its infra setup access
+        _assertKeepsInfraSetupAccess(core.accessManager, deployHubCore.deployer());
+    }
+
+    function testScript_DeployHubCore_RevertWhen_SkipAMSetupAndKeepInfraSetupAccess() public {
+        deployHubCore = new DeployHubCore();
+        deployHubCore.setFilenames(_hubTestFilename(), "");
+        deployHubCore.setSkipAMSetup(true);
+        deployHubCore.setKeepInfraSetupAccess(true);
+
+        // Skipping the AccessManager setup already leaves the deployer as sole admin
+        vm.expectRevert(bytes("DeployCore: SKIP_AM_SETUP and KEEP_INFRA_SETUP_ACCESS both set"));
+        deployHubCore.run();
+    }
+
+    function testScript_DeploySpokeCore_KeepInfraSetupAccess() public {
+        vm.createSelectFork({urlOrAlias: getChain(BASE_CHAIN_ID).chainAlias});
+
+        deploySpokeCore = new DeploySpokeCore();
+        deploySpokeCore.setFilenames(_spokeTestFilename(), "");
+        deploySpokeCore.setKeepInfraSetupAccess(true);
+        deploySpokeCore.run();
+
+        (SpokeCore memory core,,) = deploySpokeCore.deployment();
+
+        _assertKeepsInfraSetupAccess(core.accessManager, deploySpokeCore.deployer());
+    }
+
+    /// forge-config: default.allow_internal_expect_revert = true
+    function test_SetupAccessManagerRoles_RevertWhen_KeepInfraSetupAccessAndDeployerIsSuperAdmin() public {
+        address admin = address(this);
+        HubCore memory core = Base.deployHubCore(admin, address(new MockCreForwarder()));
+
+        // The deployer renounces its access once the setup is done, so it cannot be a final role holder
+        AMRoleGrant memory superAdminRoleGrant = AMRoleGrant({roleId: 0, account: admin, executionDelay: 0});
+
+        vm.expectRevert(bytes("Base: deployer in role grants"));
+        setupAccessManagerRoles(
+            core.accessManager, superAdminRoleGrant, new AMRoleGrant[](0), address(core.hubCoreFactory), admin, true
+        );
+    }
+
+    /// forge-config: default.allow_internal_expect_revert = true
+    function test_SetupAccessManagerRoles_RevertWhen_KeepInfraSetupAccessAndRoleGrantedToDeployer() public {
+        address admin = address(this);
+        HubCore memory core = Base.deployHubCore(admin, address(new MockCreForwarder()));
+
+        AMRoleGrant memory superAdminRoleGrant =
+            AMRoleGrant({roleId: 0, account: makeAddr("MakinaDAO"), executionDelay: 0});
+        AMRoleGrant[] memory otherRoleGrants = new AMRoleGrant[](1);
+        // A delayed grant would clash with the deployer's undelayed infra setup access
+        otherRoleGrants[0] = AMRoleGrant({roleId: Roles.INFRA_CONFIG_ROLE, account: admin, executionDelay: 7 days});
+
+        vm.expectRevert(bytes("Base: deployer in role grants"));
+        setupAccessManagerRoles(
+            core.accessManager, superAdminRoleGrant, otherRoleGrants, address(core.hubCoreFactory), admin, true
+        );
+    }
+
     function test_SetupAccessManagerRoles_KeepsAdminRoleWhenDeployerIsSuperAdmin() public {
         address admin = address(this);
         // The `deployHubCore` script instance shadows `Base.deployHubCore`, hence the explicit base call
@@ -990,7 +1081,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         AMRoleGrant memory superAdminRoleGrant = AMRoleGrant({roleId: 0, account: admin, executionDelay: 0});
         setupAccessManagerRoles(
-            core.accessManager, superAdminRoleGrant, new AMRoleGrant[](0), address(core.hubCoreFactory), admin
+            core.accessManager, superAdminRoleGrant, new AMRoleGrant[](0), address(core.hubCoreFactory), admin, false
         );
 
         (bool isMember,) = core.accessManager.hasRole(core.accessManager.ADMIN_ROLE(), admin);
@@ -1009,7 +1100,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         vm.expectRevert(bytes("Base: zero roleGrant account"));
         setupAccessManagerRoles(
-            core.accessManager, superAdminRoleGrant, otherRoleGrants, address(core.hubCoreFactory), admin
+            core.accessManager, superAdminRoleGrant, otherRoleGrants, address(core.hubCoreFactory), admin, false
         );
     }
 
@@ -1029,6 +1120,29 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
     /// @dev Spoke core of the Base hub instance, on Ethereum.
     function _foreignSpokeTestFilename() internal returns (string memory) {
         return string.concat("BaseHub-", getChain(ETHEREUM_CHAIN_ID).name, "-Test.json");
+    }
+
+    /// @dev Checks that `deployer` holds exactly ADMIN_ROLE, INFRA_CONFIG_ROLE and INFRA_UPGRADE_ROLE, with no delay, so
+    ///      that renouncing these leaves it no role.
+    function _assertKeepsInfraSetupAccess(AccessManagerUpgradeable accessManager, address deployer) internal view {
+        uint64[3] memory keptRoles = [accessManager.ADMIN_ROLE(), Roles.INFRA_CONFIG_ROLE, Roles.INFRA_UPGRADE_ROLE];
+        for (uint256 i; i < keptRoles.length; ++i) {
+            (bool isMember, uint32 executionDelay) = accessManager.hasRole(keptRoles[i], deployer);
+            assertTrue(isMember);
+            assertEq(executionDelay, 0);
+        }
+
+        uint64[5] memory otherRoles = [
+            Roles.STRATEGY_DEPLOYMENT_ROLE,
+            Roles.STRATEGY_COMPONENTS_LINKING_ROLE,
+            Roles.STRATEGY_MANAGEMENT_CONFIG_ROLE,
+            Roles.STRATEGY_FEE_CONFIG_ROLE,
+            Roles.GUARDIAN_ROLE
+        ];
+        for (uint256 i; i < otherRoles.length; ++i) {
+            (bool isMember,) = accessManager.hasRole(otherRoles[i], deployer);
+            assertFalse(isMember);
+        }
     }
 
     function _assertAccessManagerOwnsItsProxyAdmin(AccessManagerUpgradeable accessManager) internal view {

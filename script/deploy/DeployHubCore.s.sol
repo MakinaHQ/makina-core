@@ -9,12 +9,15 @@ import {DeployCore} from "./base/DeployCore.s.sol";
 /// @notice Deploys the Makina hub core and runs its registry and AccessManager setup in a single broadcast.
 ///
 /// Env vars (unless `setFilenames` was called):
-///   HUB_CORE_INPUT_FILENAME  - hub core input file holding the deployment parameters
-///                              (under script/deploy/inputs/hub-cores/)
-///   HUB_CORE_OUTPUT_FILENAME - hub core output file to write the deployed contract addresses to
-///                              (under script/deploy/outputs/hub-cores/)
-///   SKIP_AM_SETUP (optional) - if true, skips the AccessManager function roles and role grants setup,
-///                              leaving the deployer as sole admin (for staging deployments)
+///   HUB_CORE_INPUT_FILENAME            - hub core input file holding the deployment parameters
+///                                        (under script/deploy/inputs/hub-cores/)
+///   HUB_CORE_OUTPUT_FILENAME           - hub core output file to write the deployed contract addresses to
+///                                        (under script/deploy/outputs/hub-cores/)
+///   SKIP_AM_SETUP (optional)           - if true, skips the AccessManager function roles and role grants setup,
+///                                        leaving the deployer as sole admin (for staging deployments)
+///   KEEP_INFRA_SETUP_ACCESS (optional) - if true, keeps the deployer's ADMIN_ROLE and grants it INFRA_CONFIG_ROLE
+///                                        and INFRA_UPGRADE_ROLE with no delay, for further setup (for production
+///                                        deployments, incompatible with SKIP_AM_SETUP)
 contract DeployHubCore is DeployCore {
     HubCore private _core;
     TransparentUpgradeableProxy[] private _bridgeConfigs;
@@ -55,7 +58,8 @@ contract DeployHubCore is DeployCore {
                             superAdminRoleGrant,
                             otherRoleGrants,
                             address(_core.hubCoreFactory),
-                            deployer
+                            deployer,
+                            keepInfraSetupAccess
                         )
                     )
                 );

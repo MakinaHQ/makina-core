@@ -424,10 +424,13 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         AMRoleGrant memory superAdminRoleGrant,
         AMRoleGrant[] memory otherRoleGrants,
         address coreFactory,
-        address deployer
+        address deployer,
+        bool keepInfraSetupAccess
     ) internal {
         accessManager.multicall(
-            _accessManagerRolesCalls(accessManager, superAdminRoleGrant, otherRoleGrants, coreFactory, deployer)
+            _accessManagerRolesCalls(
+                accessManager, superAdminRoleGrant, otherRoleGrants, coreFactory, deployer, keepInfraSetupAccess
+            )
         );
     }
 
@@ -439,16 +442,26 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         deployment.accessManager.multicall(_setTargetFunctionRoleCalls(spokeCoreAMFunctionRoles(deployment)));
     }
 
-    /// @dev AccessManager calls granting the super admin role, the core factory's ADMIN_ROLE and the other roles,
-    ///      setting GUARDIAN_ROLE as guardian of the non-admin roles, then revoking the deployer's ADMIN_ROLE unless it
-    ///      is the super admin.
+    /// @dev AccessManager calls granting the super admin role, the core factory's ADMIN_ROLE and the other roles, and
+    ///      setting GUARDIAN_ROLE as guardian of the non-admin roles. Then the deployer:
+    ///      - with `keepInfraSetupAccess`, keeps its ADMIN_ROLE and is granted INFRA_CONFIG_ROLE and INFRA_UPGRADE_ROLE
+    ///        with no delay, for further setup. The role grants must then exclude it.
+    ///      - otherwise, loses its ADMIN_ROLE, unless it is the super admin.
     function _accessManagerRolesCalls(
         AccessManagerUpgradeable accessManager,
         AMRoleGrant memory superAdminRoleGrant,
         AMRoleGrant[] memory otherRoleGrants,
         address coreFactory,
-        address deployer
+        address deployer,
+        bool keepInfraSetupAccess
     ) internal view returns (bytes[] memory calls) {
+        if (keepInfraSetupAccess) {
+            require(superAdminRoleGrant.account != deployer, "Base: deployer in role grants");
+            for (uint256 i; i < otherRoleGrants.length; ++i) {
+                require(otherRoleGrants[i].account != deployer, "Base: deployer in role grants");
+            }
+        }
+
         uint64 adminRole = accessManager.ADMIN_ROLE();
         uint64[6] memory guardedRoles = [
             Roles.INFRA_CONFIG_ROLE,
@@ -458,9 +471,11 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
             Roles.STRATEGY_FEE_CONFIG_ROLE,
             Roles.INFRA_UPGRADE_ROLE
         ];
-        bool revokeDeployer = deployer != superAdminRoleGrant.account;
+        bool revokeDeployer = !keepInfraSetupAccess && deployer != superAdminRoleGrant.account;
 
-        calls = new bytes[](2 + otherRoleGrants.length + guardedRoles.length + (revokeDeployer ? 1 : 0));
+        calls = new bytes[](
+            2 + otherRoleGrants.length + guardedRoles.length + (keepInfraSetupAccess ? 2 : 0) + (revokeDeployer ? 1 : 0)
+        );
         uint256 n;
 
         // Grant super admin role
@@ -477,7 +492,11 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
             calls[n++] = abi.encodeCall(IAccessManager.setRoleGuardian, (guardedRoles[i], Roles.GUARDIAN_ROLE));
         }
 
-        // Revoke roles from the deployer, unless it is the super admin
+        if (keepInfraSetupAccess) {
+            calls[n++] = abi.encodeCall(IAccessManager.grantRole, (Roles.INFRA_CONFIG_ROLE, deployer, 0));
+            calls[n++] = abi.encodeCall(IAccessManager.grantRole, (Roles.INFRA_UPGRADE_ROLE, deployer, 0));
+        }
+
         if (revokeDeployer) {
             calls[n++] = abi.encodeCall(IAccessManager.revokeRole, (adminRole, deployer));
         }
