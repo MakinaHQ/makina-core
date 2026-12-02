@@ -17,15 +17,15 @@ import {DeployCore} from "./base/DeployCore.s.sol";
 ///                                leaving the deployer as sole admin (for staging deployments)
 contract DeploySpokeCore is DeployCore {
     SpokeCore private _core;
-    UpgradeableBeacon[] private _bridgeAdapterBeacons;
     TransparentUpgradeableProxy[] private _bridgeConfigs;
+    UpgradeableBeacon[] private _bridgeAdapterBeacons;
 
     function deployment()
         public
         view
-        returns (SpokeCore memory, UpgradeableBeacon[] memory, TransparentUpgradeableProxy[] memory)
+        returns (SpokeCore memory, TransparentUpgradeableProxy[] memory, UpgradeableBeacon[] memory)
     {
-        return (_core, _bridgeAdapterBeacons, _bridgeConfigs);
+        return (_core, _bridgeConfigs, _bridgeAdapterBeacons);
     }
 
     function _coreSetup() internal override {
@@ -36,23 +36,29 @@ contract DeploySpokeCore is DeployCore {
         setupOracleRegistry(_core.oracleRegistry, priceFeedRoutes);
         setupTokenRegistry(_core.tokenRegistry, tokensToRegister);
         setupSwapModule(_core.swapModule, swappersData);
+        _bridgeConfigs = deployBridgeConfigs(address(_core.accessManager), bridgesData);
         _bridgeAdapterBeacons =
             deployBridgeAdapterBeacons(address(_core.accessManager), address(_core.spokeCoreRegistry), bridgesData);
-        _bridgeConfigs = deployBridgeConfigs(address(_core.accessManager), bridgesData);
-        setupCoreRegistryBridges(_core.spokeCoreRegistry, bridgesData, _bridgeAdapterBeacons, _bridgeConfigs);
+        setupCoreRegistryBridges(_core.spokeCoreRegistry, bridgesData, _bridgeConfigs, _bridgeAdapterBeacons);
 
         if (!skipAMSetup) {
-            bytes[] memory amCalls = _concat(
-                _bridgesAMFunctionRolesCalls(bridgesData, _bridgeAdapterBeacons, _bridgeConfigs),
-                _spokeCoreAMFunctionRolesCalls(_core)
-            );
-            amCalls = _concat(
-                amCalls,
-                _accessManagerRolesCalls(
-                    _core.accessManager, superAdminRoleGrant, otherRoleGrants, address(_core.spokeCoreFactory), deployer
-                )
-            );
-            _core.accessManager.multicall(amCalls);
+            AMFunctionRole[] memory functionRoles =
+                _concat(spokeCoreAMFunctionRoles(_core), bridgeConfigsAMFunctionRoles(bridgesData, _bridgeConfigs));
+            functionRoles =
+                _concat(functionRoles, bridgeAdapterBeaconsAMFunctionRoles(bridgesData, _bridgeAdapterBeacons));
+            _core.accessManager
+                .multicall(
+                    _concat(
+                        _setTargetFunctionRoleCalls(functionRoles),
+                        _accessManagerRolesCalls(
+                            _core.accessManager,
+                            superAdminRoleGrant,
+                            otherRoleGrants,
+                            address(_core.spokeCoreFactory),
+                            deployer
+                        )
+                    )
+                );
         }
 
         // Transfer the ownership of the AccessManager's proxy admin to the AccessManager itself.

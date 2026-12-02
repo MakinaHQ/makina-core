@@ -7,13 +7,14 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {
     AccessManagerUpgradeable
 } from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagerUpgradeable.sol";
+import {MulticallUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/MulticallUpgradeable.sol";
+import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 
 import {AMGovCalldata} from "../utils/AMGovCalldata.sol";
 
 import {ICoreRegistry} from "../../../src/interfaces/ICoreRegistry.sol";
 import {ISwapModule} from "../../../src/interfaces/ISwapModule.sol";
-import {Roles} from "../../../src/libraries/Roles.sol";
 
 import {Base} from "../../../test/base/Base.sol";
 
@@ -22,7 +23,8 @@ import {Base} from "../../../test/base/Base.sol";
 /// @dev Every call requires ADMIN_ROLE on the shared AccessManager, so the list is one batch, submitted in order.
 ///
 /// Modes, selected by the `VIEW_MODE` env var:
-///   - Broadcast (default): sends the calls, from an account holding ADMIN_ROLE (staging deployments).
+///   - Broadcast (default): sends the calls, the AccessManager ones in a single multicall, from an account holding
+///     ADMIN_ROLE (staging deployments).
 ///   - View (`VIEW_MODE=true`): logs each call's target and calldata, alongside its `AccessManager.schedule`
 ///     wrapper, sends nothing.
 ///
@@ -117,24 +119,36 @@ abstract contract SetupForeignCore is Base, Script, AMGovCalldata {
         return vm.parseJsonAddress(outputJson, string.concat(".BridgeAdapterBeacons.", vm.toString(uint256(bridgeId))));
     }
 
+    /// @dev The bridge adapter beacons of the output file, in the order of `bridgesData`.
+    function _deployedBridgeAdapterBeacons(BridgeData[] memory bridgesData)
+        internal
+        view
+        returns (UpgradeableBeacon[] memory bridgeAdapterBeacons)
+    {
+        bridgeAdapterBeacons = new UpgradeableBeacon[](bridgesData.length);
+        for (uint256 i; i < bridgesData.length; ++i) {
+            bridgeAdapterBeacons[i] = UpgradeableBeacon(_deployedBridgeAdapterBeacon(bridgesData[i].bridgeId));
+        }
+    }
+
     function _pushCall(string memory label, address target, bytes memory data) internal {
         calls.push(Call({label: label, target: target, data: data}));
     }
 
-    /// @dev Adapter beacon and shared bridge config, per bridge.
+    /// @dev Shared bridge config and adapter beacon, per bridge.
     function _pushBridgeCalls(string memory registryName, address registry, SharedCore memory shared) internal {
         for (uint256 i; i < shared.bridgeIds.length; ++i) {
             uint16 bridgeId = shared.bridgeIds[i];
             string memory bridgeLabel = string.concat(", bridge id ", vm.toString(uint256(bridgeId)));
             _pushCall(
-                string.concat(registryName, ".setBridgeAdapterBeacon", bridgeLabel),
-                registry,
-                abi.encodeCall(ICoreRegistry.setBridgeAdapterBeacon, (bridgeId, _deployedBridgeAdapterBeacon(bridgeId)))
-            );
-            _pushCall(
                 string.concat(registryName, ".setBridgeConfig", bridgeLabel),
                 registry,
                 abi.encodeCall(ICoreRegistry.setBridgeConfig, (bridgeId, shared.bridgeConfigs[i]))
+            );
+            _pushCall(
+                string.concat(registryName, ".setBridgeAdapterBeacon", bridgeLabel),
+                registry,
+                abi.encodeCall(ICoreRegistry.setBridgeAdapterBeacon, (bridgeId, _deployedBridgeAdapterBeacon(bridgeId)))
             );
         }
     }
@@ -154,68 +168,40 @@ abstract contract SetupForeignCore is Base, Script, AMGovCalldata {
         }
     }
 
-    function _pushSetTargetFunctionRole(
+    /// @dev The AccessManager function roles, then the core factory's ADMIN_ROLE grant, required for the factory to set
+    ///      function roles on the components it creates. One call each in view mode, for each to be logged with its
+    ///      `schedule` wrapper, a single multicall in broadcast mode.
+    function _pushAMSetup(
         address accessManager,
-        string memory targetName,
-        address target,
-        bytes4[] memory selectors,
-        uint64 roleId
-    ) internal {
-        _pushCall(
-            string.concat("AccessManager.setTargetFunctionRole ", targetName),
-            accessManager,
-            abi.encodeCall(IAccessManager.setTargetFunctionRole, (target, selectors, roleId))
-        );
-    }
-
-    function _pushProxyAdminRoles(
-        address accessManager,
-        string memory registryName,
-        address registry,
+        AMFunctionRole[] memory functionRoles,
         string memory factoryName,
-        address factory,
-        address swapModule
+        address factory
     ) internal {
-        bytes4[] memory selectors = _proxyAdminAMSelectors();
-        _pushSetTargetFunctionRole(
-            accessManager,
-            string.concat("ProxyAdmin of ", registryName),
-            getProxyAdmin(registry),
-            selectors,
-            Roles.INFRA_UPGRADE_ROLE
+        bytes[] memory amCalls = new bytes[](functionRoles.length + 1);
+        for (uint256 i; i < functionRoles.length; ++i) {
+            amCalls[i] = _setTargetFunctionRoleCall(functionRoles[i]);
+            if (viewMode) {
+                _pushCall(
+                    string.concat("AccessManager.setTargetFunctionRole ", functionRoles[i].targetName),
+                    accessManager,
+                    amCalls[i]
+                );
+            }
+        }
+        amCalls[functionRoles.length] = abi.encodeCall(
+            IAccessManager.grantRole, (AccessManagerUpgradeable(accessManager).ADMIN_ROLE(), factory, 0)
         );
-        _pushSetTargetFunctionRole(
-            accessManager,
-            string.concat("ProxyAdmin of ", factoryName),
-            getProxyAdmin(factory),
-            selectors,
-            Roles.INFRA_UPGRADE_ROLE
-        );
-        _pushSetTargetFunctionRole(
-            accessManager, "ProxyAdmin of SwapModule", getProxyAdmin(swapModule), selectors, Roles.INFRA_UPGRADE_ROLE
-        );
-    }
 
-    function _pushBeaconRole(address accessManager, string memory beaconName, address beacon) internal {
-        _pushSetTargetFunctionRole(accessManager, beaconName, beacon, _beaconAMSelectors(), Roles.INFRA_UPGRADE_ROLE);
-    }
-
-    function _pushBridgeAdapterBeaconRoles(address accessManager, uint16[] memory bridgeIds) internal {
-        for (uint256 i; i < bridgeIds.length; ++i) {
-            _pushBeaconRole(
+        if (viewMode) {
+            _pushCall(
+                string.concat("AccessManager.grantRole ADMIN_ROLE to ", factoryName),
                 accessManager,
-                string.concat("BridgeAdapterBeacon, bridge id ", vm.toString(uint256(bridgeIds[i]))),
-                _deployedBridgeAdapterBeacon(bridgeIds[i])
+                amCalls[functionRoles.length]
+            );
+        } else {
+            _pushCall(
+                "AccessManager.multicall", accessManager, abi.encodeCall(MulticallUpgradeable.multicall, (amCalls))
             );
         }
-    }
-
-    /// @dev Required: the factory sets function roles on the components it creates.
-    function _pushGrantAdminRole(address accessManager, string memory factoryName, address factory) internal {
-        _pushCall(
-            string.concat("AccessManager.grantRole ADMIN_ROLE to ", factoryName),
-            accessManager,
-            abi.encodeCall(IAccessManager.grantRole, (AccessManagerUpgradeable(accessManager).ADMIN_ROLE(), factory, 0))
-        );
     }
 }

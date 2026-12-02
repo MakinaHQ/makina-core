@@ -10,6 +10,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
 import {AcrossV3BridgeAdapter} from "../../src/bridge/adapters/AcrossV3BridgeAdapter.sol";
 import {AcrossV3BridgeConfig} from "../../src/bridge/configs/AcrossV3BridgeConfig.sol";
@@ -70,6 +71,14 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         SpokeCoreFactory spokeCoreFactory;
         UpgradeableBeacon caliberBeacon;
         UpgradeableBeacon caliberMailboxBeacon;
+    }
+
+    /// @dev A `setTargetFunctionRole` assignment, `targetName` labelling it in logs.
+    struct AMFunctionRole {
+        string targetName;
+        address target;
+        bytes4[] selectors;
+        uint64 roleId;
     }
 
     /// @dev Chain-scoped components, shared with a foreign instance.
@@ -377,16 +386,16 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         }
     }
 
-    /// @dev Registers the bridge adapter beacons and configs in `coreRegistry`, in the order of `bridgesData`.
+    /// @dev Registers the bridge configs and adapter beacons in `coreRegistry`, in the order of `bridgesData`.
     function setupCoreRegistryBridges(
         ICoreRegistry coreRegistry,
         BridgeData[] memory bridgesData,
-        UpgradeableBeacon[] memory bridgeAdapterBeacons,
-        TransparentUpgradeableProxy[] memory bridgeConfigs
+        TransparentUpgradeableProxy[] memory bridgeConfigs,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons
     ) internal {
         for (uint256 i; i < bridgesData.length; ++i) {
-            coreRegistry.setBridgeAdapterBeacon(bridgesData[i].bridgeId, address(bridgeAdapterBeacons[i]));
             coreRegistry.setBridgeConfig(bridgesData[i].bridgeId, address(bridgeConfigs[i]));
+            coreRegistry.setBridgeAdapterBeacon(bridgesData[i].bridgeId, address(bridgeAdapterBeacons[i]));
         }
     }
 
@@ -423,11 +432,11 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
     }
 
     function setupHubCoreAMFunctionRoles(HubCore memory deployment) internal {
-        deployment.accessManager.multicall(_hubCoreAMFunctionRolesCalls(deployment));
+        deployment.accessManager.multicall(_setTargetFunctionRoleCalls(hubCoreAMFunctionRoles(deployment)));
     }
 
     function setupSpokeCoreAMFunctionRoles(SpokeCore memory deployment) internal {
-        deployment.accessManager.multicall(_spokeCoreAMFunctionRolesCalls(deployment));
+        deployment.accessManager.multicall(_setTargetFunctionRoleCalls(spokeCoreAMFunctionRoles(deployment)));
     }
 
     /// @dev AccessManager calls granting the super admin role, the core factory's ADMIN_ROLE and the other roles,
@@ -474,145 +483,212 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         }
     }
 
-    /// @dev AccessManager calls setting the function roles of a hub core.
-    function _hubCoreAMFunctionRolesCalls(HubCore memory deployment) internal view returns (bytes[] memory calls) {
-        calls = new bytes[](14);
+    ///
+    /// ACCESS MANAGER FUNCTION ROLES
+    ///
+
+    function hubCoreAMFunctionRoles(HubCore memory deployment) internal view returns (AMFunctionRole[] memory) {
+        return _concat(
+            sharedCoreAMFunctionRoles(
+                address(deployment.accessManager), address(deployment.oracleRegistry), address(deployment.tokenRegistry)
+            ),
+            hubCoreScopedAMFunctionRoles(deployment)
+        );
+    }
+
+    function spokeCoreAMFunctionRoles(SpokeCore memory deployment) internal view returns (AMFunctionRole[] memory) {
+        return _concat(
+            sharedCoreAMFunctionRoles(
+                address(deployment.accessManager), address(deployment.oracleRegistry), address(deployment.tokenRegistry)
+            ),
+            spokeCoreScopedAMFunctionRoles(deployment)
+        );
+    }
+
+    /// @dev The function roles of the chain-scoped contracts, bridge configs aside: the AccessManager's ProxyAdmin, the
+    ///      OracleRegistry and the TokenRegistry.
+    function sharedCoreAMFunctionRoles(address accessManager, address oracleRegistry, address tokenRegistry)
+        internal
+        view
+        returns (AMFunctionRole[] memory functionRoles)
+    {
+        functionRoles = new AMFunctionRole[](5);
 
         // Transparent Proxy Admins
         bytes4[] memory proxyAdminSelectors = _proxyAdminAMSelectors();
-        calls[0] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.accessManager)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[0] = AMFunctionRole(
+            "ProxyAdmin of AccessManager", getProxyAdmin(accessManager), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
         );
-        calls[1] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.hubCoreRegistry)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[1] = AMFunctionRole(
+            "ProxyAdmin of OracleRegistry", getProxyAdmin(oracleRegistry), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
         );
-        calls[2] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.oracleRegistry)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[2] = AMFunctionRole(
+            "ProxyAdmin of TokenRegistry", getProxyAdmin(tokenRegistry), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
         );
-        calls[3] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.tokenRegistry)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+
+        // Registries
+        functionRoles[3] =
+            AMFunctionRole("OracleRegistry", oracleRegistry, _oracleRegistryAMSelectors(), Roles.INFRA_CONFIG_ROLE);
+        functionRoles[4] =
+            AMFunctionRole("TokenRegistry", tokenRegistry, _tokenRegistryAMSelectors(), Roles.INFRA_CONFIG_ROLE);
+    }
+
+    /// @dev The function roles of the instance-scoped contracts of a hub core, bridge adapter beacons aside.
+    function hubCoreScopedAMFunctionRoles(HubCore memory deployment)
+        internal
+        view
+        returns (AMFunctionRole[] memory functionRoles)
+    {
+        functionRoles = new AMFunctionRole[](9);
+
+        // Transparent Proxy Admins
+        bytes4[] memory proxyAdminSelectors = _proxyAdminAMSelectors();
+        functionRoles[0] = AMFunctionRole(
+            "ProxyAdmin of HubCoreRegistry",
+            getProxyAdmin(address(deployment.hubCoreRegistry)),
+            proxyAdminSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
-        calls[4] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.swapModule)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[1] = AMFunctionRole(
+            "ProxyAdmin of HubCoreFactory",
+            getProxyAdmin(address(deployment.hubCoreFactory)),
+            proxyAdminSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
-        calls[5] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.hubCoreFactory)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[2] = AMFunctionRole(
+            "ProxyAdmin of SwapModule",
+            getProxyAdmin(address(deployment.swapModule)),
+            proxyAdminSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
 
         // Upgradeable Beacons
         bytes4[] memory beaconSelectors = _beaconAMSelectors();
-        calls[6] =
-            _setTargetFunctionRoleCall(address(deployment.machineBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE);
-        calls[7] =
-            _setTargetFunctionRoleCall(address(deployment.caliberBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE);
-        calls[8] = _setTargetFunctionRoleCall(
-            address(deployment.preDepositVaultBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[3] = AMFunctionRole(
+            "CaliberBeacon", address(deployment.caliberBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE
+        );
+        functionRoles[4] = AMFunctionRole(
+            "MachineBeacon", address(deployment.machineBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE
+        );
+        functionRoles[5] = AMFunctionRole(
+            "PreDepositVaultBeacon",
+            address(deployment.preDepositVaultBeacon),
+            beaconSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
 
-        // HubCoreRegistry
-        calls[9] = _setTargetFunctionRoleCall(
-            address(deployment.hubCoreRegistry), _hubCoreRegistryAMSelectors(), Roles.INFRA_UPGRADE_ROLE
+        // Registry, swap module and factory
+        functionRoles[6] = AMFunctionRole(
+            "HubCoreRegistry",
+            address(deployment.hubCoreRegistry),
+            _hubCoreRegistryAMSelectors(),
+            Roles.INFRA_UPGRADE_ROLE
         );
-
-        // OracleRegistry
-        calls[10] = _setTargetFunctionRoleCall(
-            address(deployment.oracleRegistry), _oracleRegistryAMSelectors(), Roles.INFRA_CONFIG_ROLE
+        functionRoles[7] = AMFunctionRole(
+            "SwapModule", address(deployment.swapModule), _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
         );
-
-        // TokenRegistry
-        calls[11] = _setTargetFunctionRoleCall(
-            address(deployment.tokenRegistry), _tokenRegistryAMSelectors(), Roles.INFRA_CONFIG_ROLE
-        );
-
-        // SwapModule
-        calls[12] = _setTargetFunctionRoleCall(
-            address(deployment.swapModule), _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
-        );
-
-        // HubCoreFactory
-        calls[13] = _setTargetFunctionRoleCall(
-            address(deployment.hubCoreFactory), _hubCoreFactoryAMSelectors(), Roles.STRATEGY_DEPLOYMENT_ROLE
+        functionRoles[8] = AMFunctionRole(
+            "HubCoreFactory",
+            address(deployment.hubCoreFactory),
+            _hubCoreFactoryAMSelectors(),
+            Roles.STRATEGY_DEPLOYMENT_ROLE
         );
     }
 
-    /// @dev AccessManager calls setting the function roles of a spoke core.
-    function _spokeCoreAMFunctionRolesCalls(SpokeCore memory deployment) internal view returns (bytes[] memory calls) {
-        calls = new bytes[](13);
+    /// @dev The function roles of the instance-scoped contracts of a spoke core, bridge adapter beacons aside.
+    function spokeCoreScopedAMFunctionRoles(SpokeCore memory deployment)
+        internal
+        view
+        returns (AMFunctionRole[] memory functionRoles)
+    {
+        functionRoles = new AMFunctionRole[](8);
 
         // Transparent Proxy Admins
         bytes4[] memory proxyAdminSelectors = _proxyAdminAMSelectors();
-        calls[0] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.accessManager)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[0] = AMFunctionRole(
+            "ProxyAdmin of SpokeCoreRegistry",
+            getProxyAdmin(address(deployment.spokeCoreRegistry)),
+            proxyAdminSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
-        calls[1] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.spokeCoreRegistry)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[1] = AMFunctionRole(
+            "ProxyAdmin of SpokeCoreFactory",
+            getProxyAdmin(address(deployment.spokeCoreFactory)),
+            proxyAdminSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
-        calls[2] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.oracleRegistry)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
-        );
-        calls[3] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.tokenRegistry)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
-        );
-        calls[4] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.swapModule)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
-        );
-        calls[5] = _setTargetFunctionRoleCall(
-            getProxyAdmin(address(deployment.spokeCoreFactory)), proxyAdminSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[2] = AMFunctionRole(
+            "ProxyAdmin of SwapModule",
+            getProxyAdmin(address(deployment.swapModule)),
+            proxyAdminSelectors,
+            Roles.INFRA_UPGRADE_ROLE
         );
 
         // Upgradeable Beacons
         bytes4[] memory beaconSelectors = _beaconAMSelectors();
-        calls[6] = _setTargetFunctionRoleCall(
-            address(deployment.caliberMailboxBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE
+        functionRoles[3] = AMFunctionRole(
+            "CaliberBeacon", address(deployment.caliberBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE
         );
-        calls[7] =
-            _setTargetFunctionRoleCall(address(deployment.caliberBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE);
-
-        // SpokeCoreRegistry
-        calls[8] = _setTargetFunctionRoleCall(
-            address(deployment.spokeCoreRegistry), _spokeCoreRegistryAMSelectors(), Roles.INFRA_UPGRADE_ROLE
+        functionRoles[4] = AMFunctionRole(
+            "CaliberMailboxBeacon", address(deployment.caliberMailboxBeacon), beaconSelectors, Roles.INFRA_UPGRADE_ROLE
         );
 
-        // OracleRegistry
-        calls[9] = _setTargetFunctionRoleCall(
-            address(deployment.oracleRegistry), _oracleRegistryAMSelectors(), Roles.INFRA_CONFIG_ROLE
+        // Registry, swap module and factory
+        functionRoles[5] = AMFunctionRole(
+            "SpokeCoreRegistry",
+            address(deployment.spokeCoreRegistry),
+            _spokeCoreRegistryAMSelectors(),
+            Roles.INFRA_UPGRADE_ROLE
         );
-
-        // TokenRegistry
-        calls[10] = _setTargetFunctionRoleCall(
-            address(deployment.tokenRegistry), _tokenRegistryAMSelectors(), Roles.INFRA_CONFIG_ROLE
+        functionRoles[6] = AMFunctionRole(
+            "SwapModule", address(deployment.swapModule), _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
         );
-
-        // SwapModule
-        calls[11] = _setTargetFunctionRoleCall(
-            address(deployment.swapModule), _swapModuleAMSelectors(), Roles.INFRA_CONFIG_ROLE
-        );
-
-        // SpokeCoreFactory
-        calls[12] = _setTargetFunctionRoleCall(
-            address(deployment.spokeCoreFactory), _spokeCoreFactoryAMSelectors(), Roles.STRATEGY_DEPLOYMENT_ROLE
+        functionRoles[7] = AMFunctionRole(
+            "SpokeCoreFactory",
+            address(deployment.spokeCoreFactory),
+            _spokeCoreFactoryAMSelectors(),
+            Roles.STRATEGY_DEPLOYMENT_ROLE
         );
     }
 
-    /// @dev AccessManager calls setting the function roles of the bridge configs, of their ProxyAdmins and of the
-    ///      bridge adapter beacons deployed by `deployBridgeConfigs` and `deployBridgeAdapterBeacons`, in the order of
+    /// @dev The function roles of the bridge configs, chain-scoped, and of their ProxyAdmins, in the order of
     ///      `bridgesData`.
-    function _bridgesAMFunctionRolesCalls(
+    function bridgeConfigsAMFunctionRoles(
         BridgeData[] memory bridgesData,
-        UpgradeableBeacon[] memory bridgeAdapterBeacons,
         TransparentUpgradeableProxy[] memory bridgeConfigs
-    ) internal view returns (bytes[] memory calls) {
-        calls = new bytes[](3 * bridgesData.length);
+    ) internal view returns (AMFunctionRole[] memory functionRoles) {
+        functionRoles = new AMFunctionRole[](2 * bridgesData.length);
         for (uint256 i; i < bridgesData.length; ++i) {
+            uint16 bridgeId = bridgesData[i].bridgeId;
+            string memory bridgeLabel = string.concat(", bridge id ", Strings.toString(bridgeId));
             address bridgeConfig = address(bridgeConfigs[i]);
-            calls[3 * i] = _setTargetFunctionRoleCall(
-                getProxyAdmin(bridgeConfig), _proxyAdminAMSelectors(), Roles.INFRA_UPGRADE_ROLE
+            functionRoles[2 * i] = AMFunctionRole(
+                string.concat("ProxyAdmin of BridgeConfig", bridgeLabel),
+                getProxyAdmin(bridgeConfig),
+                _proxyAdminAMSelectors(),
+                Roles.INFRA_UPGRADE_ROLE
             );
-            calls[3 * i + 1] = _setTargetFunctionRoleCall(
-                bridgeConfig, _bridgeConfigAMSelectors(bridgesData[i].bridgeId), Roles.INFRA_CONFIG_ROLE
+            functionRoles[2 * i + 1] = AMFunctionRole(
+                string.concat("BridgeConfig", bridgeLabel),
+                bridgeConfig,
+                _bridgeConfigAMSelectors(bridgeId),
+                Roles.INFRA_CONFIG_ROLE
             );
-            calls[3 * i + 2] = _setTargetFunctionRoleCall(
-                address(bridgeAdapterBeacons[i]), _beaconAMSelectors(), Roles.INFRA_UPGRADE_ROLE
+        }
+    }
+
+    /// @dev The function roles of the bridge adapter beacons, instance-scoped, in the order of `bridgesData`.
+    function bridgeAdapterBeaconsAMFunctionRoles(
+        BridgeData[] memory bridgesData,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons
+    ) internal pure returns (AMFunctionRole[] memory functionRoles) {
+        functionRoles = new AMFunctionRole[](bridgesData.length);
+        for (uint256 i; i < bridgesData.length; ++i) {
+            functionRoles[i] = AMFunctionRole(
+                string.concat("BridgeAdapterBeacon, bridge id ", Strings.toString(bridgesData[i].bridgeId)),
+                address(bridgeAdapterBeacons[i]),
+                _beaconAMSelectors(),
+                Roles.INFRA_UPGRADE_ROLE
             );
         }
     }
@@ -621,7 +697,6 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
     /// ACCESS MANAGER INFRA UTILS
     ///
 
-    /// @dev Concatenates two lists of AccessManager calls, to send them in a single multicall.
     function _concat(bytes[] memory a, bytes[] memory b) internal pure returns (bytes[] memory calls) {
         calls = new bytes[](a.length + b.length);
         for (uint256 i; i < a.length; ++i) {
@@ -632,12 +707,35 @@ abstract contract Base is IRCodeReader, ProxyUtils, JsonParser, SaltDomains, Int
         }
     }
 
-    function _setTargetFunctionRoleCall(address target, bytes4[] memory selectors, uint64 roleId)
+    function _concat(AMFunctionRole[] memory a, AMFunctionRole[] memory b)
         internal
         pure
-        returns (bytes memory)
+        returns (AMFunctionRole[] memory functionRoles)
     {
-        return abi.encodeCall(IAccessManager.setTargetFunctionRole, (target, selectors, roleId));
+        functionRoles = new AMFunctionRole[](a.length + b.length);
+        for (uint256 i; i < a.length; ++i) {
+            functionRoles[i] = a[i];
+        }
+        for (uint256 i; i < b.length; ++i) {
+            functionRoles[a.length + i] = b[i];
+        }
+    }
+
+    function _setTargetFunctionRoleCalls(AMFunctionRole[] memory functionRoles)
+        internal
+        pure
+        returns (bytes[] memory calls)
+    {
+        calls = new bytes[](functionRoles.length);
+        for (uint256 i; i < functionRoles.length; ++i) {
+            calls[i] = _setTargetFunctionRoleCall(functionRoles[i]);
+        }
+    }
+
+    function _setTargetFunctionRoleCall(AMFunctionRole memory functionRole) internal pure returns (bytes memory) {
+        return abi.encodeCall(
+            IAccessManager.setTargetFunctionRole, (functionRole.target, functionRole.selectors, functionRole.roleId)
+        );
     }
 
     function _grantRoleCall(AMRoleGrant memory roleGrant) private pure returns (bytes memory) {
