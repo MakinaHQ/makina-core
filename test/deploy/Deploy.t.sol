@@ -48,19 +48,6 @@ import {MockCreForwarder} from "../mocks/MockCreForwarder.sol";
 import {Constants} from "../utils/Constants.sol";
 import {Base} from "../base/Base.sol";
 
-/// @dev Exposes the Base AccessManager setup externally, so that its reverts can be asserted.
-contract BaseHarness is Base {
-    function setupRoles(
-        AccessManagerUpgradeable accessManager,
-        AMRoleGrant calldata superAdminRoleGrant,
-        AMRoleGrant[] calldata otherRoleGrants,
-        address coreFactory,
-        address deployer
-    ) external {
-        setupAccessManagerRoles(accessManager, superAdminRoleGrant, otherRoleGrants, coreFactory, deployer);
-    }
-}
-
 contract Deploy_Scripts_Test is Base, Constants, Test {
     DeployHubCore public deployHubCore;
     DeployPreDepositVault public deployPreDepositVault;
@@ -96,10 +83,12 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         vm.setEnv("HUB_CORE_INPUT_FILENAME", hubFilename);
         vm.setEnv("HUB_CORE_OUTPUT_FILENAME", hubFilename);
         vm.setEnv("SKIP_AM_SETUP", "true");
+        vm.setEnv("KEEP_INFRA_SETUP_ACCESS", "false");
         deployHubCore = new DeployHubCore();
         deployHubCore.loadParamsFromEnv();
 
         assertTrue(deployHubCore.skipAMSetup());
+        assertFalse(deployHubCore.keepInfraSetupAccess());
         assertEq(deployHubCore.outputPath(), string.concat(basePath, "outputs/hub-cores/", hubFilename));
         address hubSuperAdmin = vm.parseJsonAddress(deployHubCore.inputJson(), ".superAdminRoleGrant.account");
         assertTrue(hubSuperAdmin != address(0));
@@ -145,10 +134,12 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         vm.setEnv("SPOKE_CORE_INPUT_FILENAME", spokeFilename);
         vm.setEnv("SPOKE_CORE_OUTPUT_FILENAME", spokeFilename);
         vm.setEnv("SKIP_AM_SETUP", "false");
+        vm.setEnv("KEEP_INFRA_SETUP_ACCESS", "true");
         deploySpokeCore = new DeploySpokeCore();
         deploySpokeCore.loadParamsFromEnv();
 
         assertFalse(deploySpokeCore.skipAMSetup());
+        assertTrue(deploySpokeCore.keepInfraSetupAccess());
         assertEq(deploySpokeCore.outputPath(), string.concat(basePath, "outputs/spoke-cores/", spokeFilename));
         address spokeSuperAdmin = vm.parseJsonAddress(deploySpokeCore.inputJson(), ".superAdminRoleGrant.account");
         assertTrue(spokeSuperAdmin != address(0));
@@ -171,11 +162,13 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         vm.setEnv("HUB_CORE_INPUT_FILENAME", foreignHubFilename);
         vm.setEnv("HUB_CORE_OUTPUT_FILENAME", foreignHubFilename);
         vm.setEnv("SKIP_AM_SETUP", "true");
+        vm.setEnv("KEEP_INFRA_SETUP_ACCESS", "true");
         deployForeignHubCore = new DeployForeignHubCore();
         deployForeignHubCore.loadParamsFromEnv();
 
-        // No AccessManager setup in the deploy script: SKIP_AM_SETUP is ignored
+        // No AccessManager setup in the deploy script: SKIP_AM_SETUP and KEEP_INFRA_SETUP_ACCESS are ignored
         assertFalse(deployForeignHubCore.skipAMSetup());
+        assertFalse(deployForeignHubCore.keepInfraSetupAccess());
         assertEq(deployForeignHubCore.outputPath(), string.concat(basePath, "outputs/hub-cores/", foreignHubFilename));
         assertEq(
             vm.parseJsonAddress(deployForeignHubCore.inputJson(), ".mainCoreRegistry"),
@@ -232,8 +225,8 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         (
             HubCore memory hubCoreDeployment,
-            UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment,
-            TransparentUpgradeableProxy[] memory bridgeConfigsDeployment
+            TransparentUpgradeableProxy[] memory bridgeConfigsDeployment,
+            UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment
         ) = deployHubCore.deployment();
 
         // Check that OracleRegistry is correctly set up
@@ -281,8 +274,8 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         _assertBridgesSetup(
             deployHubCore.inputJson(),
             hubCoreDeployment.hubCoreRegistry,
-            bridgeAdapterBeaconsDeployment,
-            bridgeConfigsDeployment
+            bridgeConfigsDeployment,
+            bridgeAdapterBeaconsDeployment
         );
 
         AMRoleGrant[] memory _otherRoleGrants = parseAMRoleGrants(deployHubCore.inputJson(), ".otherRoleGrants");
@@ -555,8 +548,8 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         (
             SpokeCore memory spokeCoreDeployment,
-            UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment,
-            TransparentUpgradeableProxy[] memory bridgeConfigsDeployment
+            TransparentUpgradeableProxy[] memory bridgeConfigsDeployment,
+            UpgradeableBeacon[] memory bridgeAdapterBeaconsDeployment
         ) = deploySpokeCore.deployment();
 
         // Check that OracleRegistry is correctly set up
@@ -604,8 +597,8 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         _assertBridgesSetup(
             deploySpokeCore.inputJson(),
             spokeCoreDeployment.spokeCoreRegistry,
-            bridgeAdapterBeaconsDeployment,
-            bridgeConfigsDeployment
+            bridgeConfigsDeployment,
+            bridgeAdapterBeaconsDeployment
         );
 
         AMRoleGrant[] memory _otherRoleGrants = parseAMRoleGrants(deploySpokeCore.inputJson(), ".otherRoleGrants");
@@ -773,7 +766,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         // Check that the AccessManager function roles are set up
         _assertHubCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, true);
-        assertEq(setupForeignHubCore.callsLength(), 19);
+        assertEq(setupForeignHubCore.callsLength(), 9);
 
         // Check that the deployment matches the committed record
         string memory outputJson = _record("hub-cores", _foreignHubTestFilename());
@@ -847,7 +840,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         // Check that the AccessManager function roles are set up
         _assertSpokeCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, true);
-        assertEq(setupForeignSpokeCore.callsLength(), 17);
+        assertEq(setupForeignSpokeCore.callsLength(), 8);
 
         // Check that the deployment matches the committed record
         string memory outputJson = _record("spoke-cores", _foreignSpokeTestFilename());
@@ -863,7 +856,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deploySpokeCore.setSkipAMSetup(true);
         deploySpokeCore.run();
 
-        (SpokeCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons,) = deploySpokeCore.deployment();
+        (SpokeCore memory mainCore,, UpgradeableBeacon[] memory mainBridgeAdapterBeacons) = deploySpokeCore.deployment();
 
         deployForeignHubCore = new DeployForeignHubCore();
         deployForeignHubCore.setFilenames(_foreignHubTestFilename(), "");
@@ -901,7 +894,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         deployHubCore.setSkipAMSetup(true);
         deployHubCore.run();
 
-        (HubCore memory mainCore, UpgradeableBeacon[] memory mainBridgeAdapterBeacons,) = deployHubCore.deployment();
+        (HubCore memory mainCore,, UpgradeableBeacon[] memory mainBridgeAdapterBeacons) = deployHubCore.deployment();
 
         deployForeignSpokeCore = new DeployForeignSpokeCore();
         deployForeignSpokeCore.setFilenames(_foreignSpokeTestFilename(), "");
@@ -996,6 +989,91 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         );
     }
 
+    function testScript_DeployHubCore_KeepInfraSetupAccess() public {
+        vm.createSelectFork({urlOrAlias: getChain(ETHEREUM_CHAIN_ID).chainAlias});
+
+        deployHubCore = new DeployHubCore();
+        deployHubCore.setFilenames(_hubTestFilename(), "");
+        deployHubCore.setKeepInfraSetupAccess(true);
+        deployHubCore.run();
+
+        (HubCore memory core,, UpgradeableBeacon[] memory bridgeAdapterBeacons) = deployHubCore.deployment();
+        string memory inputJson = deployHubCore.inputJson();
+
+        // Check that the AccessManager setup runs as in production
+        _assertHubCoreAMFunctionRoles(core, bridgeAdapterBeacons, inputJson, true);
+        _assertRoleGuardians(core.accessManager);
+        (bool isMember, uint32 executionDelay) = core.accessManager
+            .hasRole(core.accessManager.ADMIN_ROLE(), vm.parseJsonAddress(inputJson, ".superAdminRoleGrant.account"));
+        assertTrue(isMember);
+        assertEq(executionDelay, vm.parseJsonUint(inputJson, ".superAdminRoleGrant.executionDelay"));
+        AMRoleGrant[] memory otherRoleGrants = parseAMRoleGrants(inputJson, ".otherRoleGrants");
+        for (uint256 i; i < otherRoleGrants.length; ++i) {
+            (isMember, executionDelay) =
+                core.accessManager.hasRole(otherRoleGrants[i].roleId, otherRoleGrants[i].account);
+            assertTrue(isMember);
+            assertEq(executionDelay, otherRoleGrants[i].executionDelay);
+        }
+
+        // Check that the deployer keeps its infra setup access
+        _assertKeepsInfraSetupAccess(core.accessManager, deployHubCore.deployer());
+    }
+
+    function testScript_DeployHubCore_RevertWhen_SkipAMSetupAndKeepInfraSetupAccess() public {
+        deployHubCore = new DeployHubCore();
+        deployHubCore.setFilenames(_hubTestFilename(), "");
+        deployHubCore.setSkipAMSetup(true);
+        deployHubCore.setKeepInfraSetupAccess(true);
+
+        // Skipping the AccessManager setup already leaves the deployer as sole admin
+        vm.expectRevert(bytes("DeployCore: SKIP_AM_SETUP and KEEP_INFRA_SETUP_ACCESS both set"));
+        deployHubCore.run();
+    }
+
+    function testScript_DeploySpokeCore_KeepInfraSetupAccess() public {
+        vm.createSelectFork({urlOrAlias: getChain(BASE_CHAIN_ID).chainAlias});
+
+        deploySpokeCore = new DeploySpokeCore();
+        deploySpokeCore.setFilenames(_spokeTestFilename(), "");
+        deploySpokeCore.setKeepInfraSetupAccess(true);
+        deploySpokeCore.run();
+
+        (SpokeCore memory core,,) = deploySpokeCore.deployment();
+
+        _assertKeepsInfraSetupAccess(core.accessManager, deploySpokeCore.deployer());
+    }
+
+    /// forge-config: default.allow_internal_expect_revert = true
+    function test_SetupAccessManagerRoles_RevertWhen_KeepInfraSetupAccessAndDeployerIsSuperAdmin() public {
+        address admin = address(this);
+        HubCore memory core = Base.deployHubCore(admin, address(new MockCreForwarder()));
+
+        // The deployer renounces its access once the setup is done, so it cannot be a final role holder
+        AMRoleGrant memory superAdminRoleGrant = AMRoleGrant({roleId: 0, account: admin, executionDelay: 0});
+
+        vm.expectRevert(bytes("Base: deployer in role grants"));
+        setupAccessManagerRoles(
+            core.accessManager, superAdminRoleGrant, new AMRoleGrant[](0), address(core.hubCoreFactory), admin, true
+        );
+    }
+
+    /// forge-config: default.allow_internal_expect_revert = true
+    function test_SetupAccessManagerRoles_RevertWhen_KeepInfraSetupAccessAndRoleGrantedToDeployer() public {
+        address admin = address(this);
+        HubCore memory core = Base.deployHubCore(admin, address(new MockCreForwarder()));
+
+        AMRoleGrant memory superAdminRoleGrant =
+            AMRoleGrant({roleId: 0, account: makeAddr("MakinaDAO"), executionDelay: 0});
+        AMRoleGrant[] memory otherRoleGrants = new AMRoleGrant[](1);
+        // A delayed grant would clash with the deployer's undelayed infra setup access
+        otherRoleGrants[0] = AMRoleGrant({roleId: Roles.INFRA_CONFIG_ROLE, account: admin, executionDelay: 7 days});
+
+        vm.expectRevert(bytes("Base: deployer in role grants"));
+        setupAccessManagerRoles(
+            core.accessManager, superAdminRoleGrant, otherRoleGrants, address(core.hubCoreFactory), admin, true
+        );
+    }
+
     function test_SetupAccessManagerRoles_KeepsAdminRoleWhenDeployerIsSuperAdmin() public {
         address admin = address(this);
         // The `deployHubCore` script instance shadows `Base.deployHubCore`, hence the explicit base call
@@ -1003,16 +1081,17 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
 
         AMRoleGrant memory superAdminRoleGrant = AMRoleGrant({roleId: 0, account: admin, executionDelay: 0});
         setupAccessManagerRoles(
-            core.accessManager, superAdminRoleGrant, new AMRoleGrant[](0), address(core.hubCoreFactory), admin
+            core.accessManager, superAdminRoleGrant, new AMRoleGrant[](0), address(core.hubCoreFactory), admin, false
         );
 
         (bool isMember,) = core.accessManager.hasRole(core.accessManager.ADMIN_ROLE(), admin);
         assertTrue(isMember);
     }
 
+    /// forge-config: default.allow_internal_expect_revert = true
     function test_SetupAccessManagerRoles_RevertWhen_ZeroRoleGrantAccount() public {
-        BaseHarness harness = new BaseHarness();
-        HubCore memory core = Base.deployHubCore(address(harness), address(new MockCreForwarder()));
+        address admin = address(this);
+        HubCore memory core = Base.deployHubCore(admin, address(new MockCreForwarder()));
 
         AMRoleGrant memory superAdminRoleGrant =
             AMRoleGrant({roleId: 0, account: makeAddr("MakinaDAO"), executionDelay: 0});
@@ -1020,8 +1099,8 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         otherRoleGrants[0] = AMRoleGrant({roleId: 1, account: address(0), executionDelay: 0});
 
         vm.expectRevert(bytes("Base: zero roleGrant account"));
-        harness.setupRoles(
-            core.accessManager, superAdminRoleGrant, otherRoleGrants, address(core.hubCoreFactory), address(harness)
+        setupAccessManagerRoles(
+            core.accessManager, superAdminRoleGrant, otherRoleGrants, address(core.hubCoreFactory), admin, false
         );
     }
 
@@ -1043,6 +1122,29 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         return string.concat("BaseHub-", getChain(ETHEREUM_CHAIN_ID).name, "-Test.json");
     }
 
+    /// @dev Checks that `deployer` holds exactly ADMIN_ROLE, INFRA_CONFIG_ROLE and INFRA_UPGRADE_ROLE, with no delay, so
+    ///      that renouncing these leaves it no role.
+    function _assertKeepsInfraSetupAccess(AccessManagerUpgradeable accessManager, address deployer) internal view {
+        uint64[3] memory keptRoles = [accessManager.ADMIN_ROLE(), Roles.INFRA_CONFIG_ROLE, Roles.INFRA_UPGRADE_ROLE];
+        for (uint256 i; i < keptRoles.length; ++i) {
+            (bool isMember, uint32 executionDelay) = accessManager.hasRole(keptRoles[i], deployer);
+            assertTrue(isMember);
+            assertEq(executionDelay, 0);
+        }
+
+        uint64[5] memory otherRoles = [
+            Roles.STRATEGY_DEPLOYMENT_ROLE,
+            Roles.STRATEGY_COMPONENTS_LINKING_ROLE,
+            Roles.STRATEGY_MANAGEMENT_CONFIG_ROLE,
+            Roles.STRATEGY_FEE_CONFIG_ROLE,
+            Roles.GUARDIAN_ROLE
+        ];
+        for (uint256 i; i < otherRoles.length; ++i) {
+            (bool isMember,) = accessManager.hasRole(otherRoles[i], deployer);
+            assertFalse(isMember);
+        }
+    }
+
     function _assertAccessManagerOwnsItsProxyAdmin(AccessManagerUpgradeable accessManager) internal view {
         assertEq(Ownable(getProxyAdmin(address(accessManager))).owner(), address(accessManager));
     }
@@ -1060,21 +1162,21 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         assertEq(IMakinaContext(beacon.implementation()).registry(), registry);
     }
 
-    /// @dev The registry holds the bridge adapter beacons, bound to it and built from the input bridge targets, and
-    ///      the bridge configs, in the order of the input bridges.
+    /// @dev The registry holds the bridge configs, and the bridge adapter beacons, bound to it and built from the input
+    ///      bridge targets, in the order of the input bridges.
     function _assertBridgesSetup(
         string memory inputJson,
         ICoreRegistry registry,
-        UpgradeableBeacon[] memory bridgeAdapterBeacons,
-        TransparentUpgradeableProxy[] memory bridgeConfigs
+        TransparentUpgradeableProxy[] memory bridgeConfigs,
+        UpgradeableBeacon[] memory bridgeAdapterBeacons
     ) internal view {
         BridgeData[] memory _bridgesData = parseBridgesData(inputJson, ".bridgesTargets");
-        assertEq(bridgeAdapterBeacons.length, _bridgesData.length);
         assertEq(bridgeConfigs.length, _bridgesData.length);
+        assertEq(bridgeAdapterBeacons.length, _bridgesData.length);
         for (uint256 i; i < _bridgesData.length; ++i) {
             uint16 bridgeId = _bridgesData[i].bridgeId;
-            assertEq(registry.bridgeAdapterBeacon(bridgeId), address(bridgeAdapterBeacons[i]));
             assertEq(registry.bridgeConfig(bridgeId), address(bridgeConfigs[i]));
+            assertEq(registry.bridgeAdapterBeacon(bridgeId), address(bridgeAdapterBeacons[i]));
             _assertBoundTo(bridgeAdapterBeacons[i], address(registry));
             IBridgeAdapter implementation = IBridgeAdapter(bridgeAdapterBeacons[i].implementation());
             assertEq(implementation.approvalTarget(), _bridgesData[i].approvalTarget);
@@ -1083,7 +1185,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         }
     }
 
-    /// @dev The foreign registry holds the new bridge adapter beacons and the main registry's bridge configs.
+    /// @dev The foreign registry holds the main registry's bridge configs and the new bridge adapter beacons.
     function _assertForeignBridgesSetup(
         string memory inputJson,
         ICoreRegistry registry,
@@ -1096,7 +1198,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             mainBridgeConfigs[i] =
                 TransparentUpgradeableProxy(payable(mainRegistry.bridgeConfig(_bridgesData[i].bridgeId)));
         }
-        _assertBridgesSetup(inputJson, registry, bridgeAdapterBeacons, mainBridgeConfigs);
+        _assertBridgesSetup(inputJson, registry, mainBridgeConfigs, bridgeAdapterBeacons);
     }
 
     function _assertSwapModuleSetup(string memory inputJson, ISwapModule swapModule) internal view {
@@ -1108,8 +1210,8 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         }
     }
 
-    /// @dev Function roles of a main instance hub core: its instance-scoped contracts, as for a foreign hub core, and
-    ///      the chain-scoped contracts it deploys. Without AccessManager setup, every function is restricted to
+    /// @dev Function roles of a main instance hub core: the chain-scoped contracts it deploys, and its instance-scoped
+    ///      contracts, as for a foreign hub core. Without AccessManager setup, every function is restricted to
     ///      ADMIN_ROLE and the factory holds no role.
     function _assertHubCoreAMFunctionRoles(
         HubCore memory core,
@@ -1117,7 +1219,6 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         string memory inputJson,
         bool amSetup
     ) internal view {
-        _assertHubCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, amSetup);
         _assertSharedCoreAMFunctionRoles(
             core.accessManager,
             address(core.oracleRegistry),
@@ -1126,6 +1227,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             inputJson,
             amSetup
         );
+        _assertHubCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, amSetup);
     }
 
     /// @dev Same as `_assertHubCoreAMFunctionRoles`, for a main instance spoke core.
@@ -1135,7 +1237,6 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
         string memory inputJson,
         bool amSetup
     ) internal view {
-        _assertSpokeCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, amSetup);
         _assertSharedCoreAMFunctionRoles(
             core.accessManager,
             address(core.oracleRegistry),
@@ -1144,6 +1245,7 @@ contract Deploy_Scripts_Test is Base, Constants, Test {
             inputJson,
             amSetup
         );
+        _assertSpokeCoreScopedAMFunctionRoles(core, bridgeAdapterBeacons, amSetup);
     }
 
     /// @dev Function roles of the instance-scoped contracts of a hub core (registry, factory, swap module, beacons,

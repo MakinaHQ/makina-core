@@ -34,6 +34,17 @@ A deployment is either staging, where the deployer keeps sole control of the `Ac
 
 Set `SKIP_AM_SETUP=true` to skip the `AccessManager` setup (function roles and role grants). Every function stays restricted to the `ADMIN_ROLE`, which the deployer keeps to run the strategy instance scripts below directly. Leave unset (or `false`) for production.
 
+#### Production: keep infra setup access
+
+Set `KEEP_INFRA_SETUP_ACCESS=true` for the deployer to be able to run further setup without delay on the newly deployed `AccessManager`, despite the production access setup: it keeps the `ADMIN_ROLE` and is granted the `INFRA_CONFIG_ROLE` and the `INFRA_UPGRADE_ROLE`, with no execution delay. The input file still holds the final role grants only, so it must not grant any role to the deployer. Not compatible with `SKIP_AM_SETUP`.
+
+Once the setup is done, on each chain, check that the super admin holds the `ADMIN_ROLE`, then renounce the deployer's roles:
+
+```shell
+cast call <access-manager> "hasRole(uint64,address)(bool,uint32)" 0 <super-admin> --rpc-url <network-alias>
+for role in 1 6 0; do cast send <access-manager> "renounceRole(uint64,address)" $role <deployer> --rpc-url <network-alias> <wallet-options>; done
+```
+
 ### Shared contracts of a foreign instance
 
 An instance is one hub core plus the spoke cores reporting to it, identified by its hub chain id. A chain already hosting a core of the main instance can host the core of a second, foreign instance: the chain-scoped contracts (`AccessManager`, `OracleRegistry`, `TokenRegistry`, `WeirollVM` and the bridge configs) are shared, and only the instance-scoped contracts are deployed, at deterministic addresses discriminated by the foreign instance's hub chain id.
@@ -55,7 +66,7 @@ forge script script/deploy/DeployForeignHubCore.s.sol --rpc-url <network-alias> 
 VIEW_MODE=true forge script script/deploy/SetupForeignHubCore.s.sol --rpc-url <network-alias> -vvvv
 ```
 
-Leave `VIEW_MODE` unset to broadcast the calls directly, from a wallet holding the `ADMIN_ROLE` (staging deployments). `SKIP_AM_SETUP=true` leaves out the `AccessManager` function roles and the `HubCoreFactory`'s `ADMIN_ROLE` grant, as for the main instance.
+Leave `VIEW_MODE` unset to broadcast the calls, from a wallet holding the `ADMIN_ROLE`. `SKIP_AM_SETUP=true` leaves out the `AccessManager` function roles and the `HubCoreFactory`'s `ADMIN_ROLE` grant, as for the main instance.
 
 Strategy instances are then deployed with the scripts below, unchanged: they read the `HubCoreFactory` address from the output file.
 
@@ -109,7 +120,7 @@ Set the `SPOKE_CORE_INPUT_FILENAME` and `SPOKE_CORE_OUTPUT_FILENAME` values in y
 forge script script/deploy/DeploySpokeCore.s.sol --rpc-url <network-alias> <wallet-options> --slow --broadcast --verify -vvvv
 ```
 
-Note: Same as for hub chain shared contracts deployment, this script performs deterministic deployment based on the deployer wallet address via the [CreateX Factory contract](https://github.com/pcaversaccio/createx). The `SKIP_AM_SETUP` setting applies as described for the hub chain.
+Note: Same as for hub chain shared contracts deployment, this script performs deterministic deployment based on the deployer wallet address via the [CreateX Factory contract](https://github.com/pcaversaccio/createx). The `SKIP_AM_SETUP` and `KEEP_INFRA_SETUP_ACCESS` settings apply as described for the hub chain.
 
 ### Shared contracts of a foreign instance
 
